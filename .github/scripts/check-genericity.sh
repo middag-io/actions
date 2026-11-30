@@ -197,9 +197,17 @@ check_forbidden_patterns() {
 # Item 12: every job runs on ubuntu-24.04, or on the runner input of a reusable
 # workflow (whose default is ubuntu-24.04).
 check_runner() {
+  local allowed="([\"']?ubuntu-24\.04[\"']?|\\$\{\{[[:space:]]*inputs\.runner[[:space:]]*\}\})[[:space:]]*(#.*)?$"
   report_matches "runs-on must be ubuntu-24.04 or \${{ inputs.runner }}" < <(
     grep -H -n -E '^[[:space:]]+runs-on:' "$@" 2>/dev/null \
-      | grep -v -E "runs-on:[[:space:]]*([\"']?ubuntu-24\.04[\"']?|\\$\{\{[[:space:]]*inputs\.runner[[:space:]]*\}\})[[:space:]]*(#.*)?$" || true
+      | grep -v -E "runs-on:[[:space:]]*${allowed}" || true
+  )
+  # The runner input that a job passes to a reusable workflow follows the
+  # same rule. A runner: key with no value on its line is the declaration of
+  # the input (a mapping), not a label, and is not checked here.
+  report_matches "runner must be ubuntu-24.04 or \${{ inputs.runner }}" < <(
+    grep -H -n -E '^[[:space:]]+runner:[[:space:]]*[^[:space:]#]' "$@" 2>/dev/null \
+      | grep -v -E "runner:[[:space:]]*${allowed}" || true
   )
 }
 
