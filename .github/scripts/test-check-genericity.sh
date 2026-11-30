@@ -248,6 +248,30 @@ runner_input() {
   replace_in "$WORKFLOW" "runs-on: ubuntu-24.04" "runs-on: \${{ inputs.runner }}"
 }
 
+# The runner input passed to a reusable workflow follows the runs-on rule.
+runner_with_latest() {
+  add_component
+  replace_in "$CI_WORKFLOW" $'      target: example\n      dry-run: true\n' $'      target: example\n      dry-run: true\n      runner: ubuntu-latest\n'
+}
+
+# The runner input passed to a reusable workflow from the runner input of
+# the calling workflow.
+runner_with_input() {
+  add_component
+  # shellcheck disable=SC2016 # literal workflow expression.
+  replace_in "$CI_WORKFLOW" $'      target: example\n      dry-run: true\n' $'      target: example\n      dry-run: true\n      runner: ${{ inputs.runner }}\n'
+}
+
+# The declaration of the runner input (a mapping) and keys that only contain
+# "runner" are not runner labels.
+runner_other_keys() {
+  add_component
+  replace_in "$WORKFLOW" $'    secrets:\n' $'      runner:\n        description: Runner label.\n        type: string\n        default: ubuntu-24.04\n    secrets:\n'
+  replace_in "$WORKFLOW" "        TARGET: \${{ inputs.target }}" "        runner-label: ubuntu-latest
+        self-runner: ubuntu-latest
+        TARGET: \${{ inputs.target }}"
+}
+
 self_hosted_runner() {
   add_component
   replace_in "$WORKFLOW" "runs-on: ubuntu-24.04" "runs-on: self-hosted"
@@ -399,6 +423,9 @@ run_case "toJSON(vars)" fail "dynamic or bulk access" bulk_access
 run_case "runs-on other than ubuntu-24.04" fail "runs-on must be ubuntu-24.04" latest_runner
 run_case "runs-on a fixed self-hosted label" fail "runs-on must be ubuntu-24.04" self_hosted_runner
 run_case "runs-on the runner input" pass "" runner_input
+run_case "runner input other than ubuntu-24.04" fail "runner must be ubuntu-24.04 or" runner_with_latest
+run_case "runner input from the runner input" pass "" runner_with_input
+run_case "runner declaration and other runner keys are not labels" pass "" runner_other_keys
 run_case "secrets: inherit" fail "secrets: inherit is forbidden" inherited_secrets
 run_case "automatic approval in a component script" fail "automatic pull request approval" automatic_approval
 run_case "component directory outside the naming convention" fail "does not follow {scope}-{object}-{verb}" bad_directory_name
