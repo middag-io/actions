@@ -12,7 +12,8 @@ only; run as ``python3 -I``. Subcommands:
 - ``install``: removes ``config.platform.php`` from ``composer.json`` when
   asked, then runs ``composer install`` (or ``composer update`` for the
   highest dependency versions, or ``composer update --prefer-lowest
-  --prefer-stable`` for the lowest ones) in the working directory.
+  --prefer-stable`` for the lowest ones, each with the ``--with`` arguments of
+  update-with) in the working directory.
 - ``cache-key``: writes the ``fallback`` part of the Composer cache key, for a
   working directory without ``composer.lock``: the SHA-256 of
   ``composer.json`` and the ISO week (UTC), so that the key renews when the
@@ -43,6 +44,14 @@ AUTH_FILE_MODE = 0o600
 MERGED_AUTH_KEYS = ("http-basic", "github-oauth")
 COMPOSER_AUTH_ENTRY = "composer-auth"
 DEPENDENCY_VERSIONS = ("locked", "highest", "lowest")
+# One update-with item: <vendor>/<package>:<constraint>. The package name is a
+# Composer name (https://getcomposer.org/doc/04-schema.md#name); each repeated
+# group starts with a mandatory separator, so matching stays linear. The
+# constraint is one token without spaces or commas.
+UPDATE_WITH_NAME_RE = re.compile(
+    r"[a-z0-9]+(?:[_.-][a-z0-9]+)*/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*"
+)
+UPDATE_WITH_CONSTRAINT_RE = re.compile(r"[0-9A-Za-z.*~^<>=|@_-]+")
 LOWEST_FLAGS = ("--prefer-lowest", "--prefer-stable")
 PLATFORM_COMMAND = ("composer", "config", "--no-interaction", "--unset", "platform.php")
 
@@ -93,7 +102,30 @@ def parse_dependency_versions(value):
     return value
 
 
-def install_command(no_dev, optimize_autoloader, dependency_versions="locked"):
+def parse_update_with(value, dependency_versions="locked"):
+    """Parses update-with: <vendor>/<package>:<constraint> items separated by
+    commas or new lines, one per package. Returns the items, in order."""
+    items = [item.strip() for item in re.split(r"[,\n]", value) if item.strip()]
+    if not items:
+        return []
+    if dependency_versions == "locked":
+        raise InputError("update-with needs dependency-versions: highest or lowest (it only applies to composer update)")
+    seen = set()
+    for item in items:
+        name, separator, constraint = item.partition(":")
+        if not separator or not UPDATE_WITH_NAME_RE.fullmatch(name):
+            raise InputError(f"update-with: {item!r} is not <vendor>/<package>:<constraint>")
+        if not UPDATE_WITH_CONSTRAINT_RE.fullmatch(constraint):
+            raise InputError(
+                f"update-with: the constraint of {name} must be one token of letters, digits and . * ~ ^ < > = | @ _ -"
+            )
+        if name in seen:
+            raise InputError(f"update-with names {name} twice")
+        seen.add(name)
+    return items
+
+
+def install_command(no_dev, optimize_autoloader, dependency_versions="locked", update_with=()):
     """composer install (the lock file, when there is one), or composer
     update for the highest versions that the constraints and PHP allow, or
     for the lowest stable ones (never from composer.lock)."""
@@ -101,6 +133,8 @@ def install_command(no_dev, optimize_autoloader, dependency_versions="locked"):
     command = ["composer", verb, "--no-interaction", "--prefer-dist"]
     if dependency_versions == "lowest":
         command.extend(LOWEST_FLAGS)
+    for item in update_with:
+        command.extend(["--with", item])
     if no_dev:
         command.append("--no-dev")
     if optimize_autoloader:
@@ -137,11 +171,12 @@ def build_plan(args, root):
     parse_boolean("cache", args.cache)
     dependency_versions = parse_dependency_versions(args.dependency_versions)
     unset_platform_php = parse_boolean("unset-platform-php", args.unset_platform_php)
+    update_with = parse_update_with(args.update_with, dependency_versions)
     if not install and (dependency_versions != "locked" or unset_platform_php):
         raise InputError("dependency-versions: highest or lowest and unset-platform-php: true need install: true")
     check_working_directory(args.working_directory, root)
     host = check_http_basic(args.http_basic_host, args.http_basic_username, has_password, dry_run)
-    command = install_command(no_dev, optimize, dependency_versions) if install else []
+    command = install_command(no_dev, optimize, dependency_versions, update_with) if install else []
     return {
         "auth-entries": ",".join(auth_entries(host, has_github_token, has_composer_auth)),
         "install-command": " ".join(command),
@@ -256,10 +291,12 @@ def run_auth(args):
 
 
 def run_install(args):
+    dependency_versions = parse_dependency_versions(args.dependency_versions)
     command = install_command(
         parse_boolean("no-dev", args.no_dev),
         parse_boolean("optimize-autoloader", args.optimize_autoloader),
-        parse_dependency_versions(args.dependency_versions),
+        dependency_versions,
+        parse_update_with(args.update_with, dependency_versions),
     )
     if parse_boolean("unset-platform-php", args.unset_platform_php):
         # Composer then resolves for the PHP of the job, not for the
@@ -326,6 +363,7 @@ def parser():
     check.add_argument("--no-dev", default="false")
     check.add_argument("--optimize-autoloader", default="false")
     check.add_argument("--dependency-versions", default="locked")
+    check.add_argument("--update-with", default="")
     check.add_argument("--unset-platform-php", default="false")
     check.add_argument("--dry-run", default="false")
     auth = commands.add_parser("auth")
@@ -335,6 +373,7 @@ def parser():
     install.add_argument("--no-dev", default="false")
     install.add_argument("--optimize-autoloader", default="false")
     install.add_argument("--dependency-versions", default="locked")
+    install.add_argument("--update-with", default="")
     install.add_argument("--unset-platform-php", default="false")
     cache_key = commands.add_parser("cache-key")
     cache_key.add_argument("--working-directory", default=".")
