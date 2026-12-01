@@ -10,7 +10,7 @@ A composite action, `php-library-check/action.yml`: it checks one PHP version in
 2. Plans the Composer commands and prints them. A dry run stops here, after the dry runs of the two actions below.
 3. Sets up PHP and Composer and runs `composer install` in `path` through [`php-composer-setup`](../php-composer-setup/README.md), which restores the Composer download cache first. That cache is keyed by `composer.lock`, or without one by the SHA-256 of `composer.json` and the ISO week, so it renews when the requirements change and at least once a week. Without a `composer.lock`, Composer resolves the dependencies for the PHP version of the job, or for the `config.platform.php` of `composer.json` when it sets one. With `unset-platform-php: true`, that entry is removed first; with `dependency-versions: highest`, `composer update` runs in place of `composer install` (see "Highest dependency versions"); with `dependency-versions: lowest`, `composer update --prefer-lowest --prefer-stable` runs (see "Lowest dependency versions").
 4. Audits the installed dependencies through [`php-composer-scan`](../php-composer-scan/README.md): an advisory whose severity is in `audit-blocking-severities` fails the job; lower severities and abandoned packages are warnings. There is no input to turn the audit off; an advisory that a project does not remediate goes to `config.audit.ignore` of its `composer.json`, with the reason.
-5. With `expect-majors`, reads the installed versions (`composer show --format=json`) and fails the job when a named package is missing or at another major version, before any check runs.
+5. With `expect-majors`, reads the installed versions (`composer show --format=json`) and fails the job when a named package is missing or at another major (or, with `<major>.<minor>`, another minor) version, before any check runs.
 6. With `tool-cache-paths`, in the job of the static checks, builds the cache key from the installed dependencies and restores the caches of PHPStan, Rector and PHP-CS-Fixer with [`actions/cache`](https://github.com/actions/cache) (see "Tool caches").
 7. Runs the planned commands in `path`, in order; the first failure fails the job:
    - static checks (when `static-checks` is true): `composer validate --no-check-publish --no-check-lock` (plus `--strict` with `composer-validate-strict`), `composer dump-autoload --optimize --strict-psr`, then the Composer scripts `lint-script`, `phpstan-script`, `cs-fixer-script`, `rector-script` and `composer-scripts`, each skipped when empty;
@@ -40,8 +40,9 @@ Nothing. The component publishes nothing and commits nothing. `composer install`
 | `composer-scripts` | empty | More Composer scripts, static checks too, separated by commas or new lines. |
 | `test-script` | `test` | Composer script that runs the tests, in every job. |
 | `dependency-versions` | `locked` | `locked` runs `composer install` (from `composer.lock` when there is one); `highest` runs `composer update`; `lowest` runs `composer update --prefer-lowest --prefer-stable`. Both ignore `composer.lock`. |
+| `update-with` | empty | Temporary version constraints for `highest` or `lowest`, `<vendor>/<package>:<constraint>`, separated by commas or new lines (for example `symfony/console:~8.1.0`). Each item becomes a `--with` argument of `composer update`, so a job can stay on an older minor; `composer.json` is not edited. A constraint is one token without spaces or commas. An error with `dependency-versions: locked`. |
 | `unset-platform-php` | `false` | Remove `config.platform.php` from `composer.json` before the install, so that the PHP version of the job constrains the resolution. |
-| `expect-majors` | empty | Installed packages and their major version, `<vendor>/<package>:<major>`, separated by commas or new lines. A package that is missing or at another major fails the job. |
+| `expect-majors` | empty | Installed packages and their version, `<vendor>/<package>:<major>` or `<vendor>/<package>:<major>.<minor>`, separated by commas or new lines. With a minor, the installed version must have that major and that minor (`symfony/console:8.1` passes on 8.1.12, fails on 8.2.0 and on 7.4.x). A package that is missing or at another major (or minor) fails the job. |
 | `tool-cache-paths` | empty | Cache directories or files of PHPStan, Rector and PHP-CS-Fixer, relative to `path`, separated by commas or new lines (for example `.cache`). Restored and saved in the job of the static checks only. Empty caches nothing (see "Tool caches"). |
 | `audit-blocking-severities` | `critical` | Severities that fail the dependency audit, separated by commas: any of `critical`, `high`, `medium`, `low`. |
 | `composer-auth` | empty | Composer credentials in the `COMPOSER_AUTH` JSON format, for private dependencies. |
@@ -57,7 +58,7 @@ An empty script input skips its step; a script named by an input but missing fro
 | `audit-command` | The dependency audit command, run or planned. |
 | `install-command` | The `composer install` or `composer update` command, run or planned. |
 | `platform-command` | The command that removes `config.platform.php`, run or planned; empty unless `unset-platform-php` is `true`. |
-| `expect-majors` | JSON object of the expected major version of each package of `expect-majors`; `{}` when empty. |
+| `expect-majors` | JSON object of the expected version of each package of `expect-majors`: a number for a bare major (`8`), a string for major.minor (`"8.1"`); `{}` when empty. |
 | `tool-cache-paths` | JSON array of the tool cache paths, relative to the checkout, restored and saved or planned; `[]` without a tool cache. |
 
 ## Variables and secrets
@@ -135,6 +136,23 @@ jobs:
             symfony/console:8
             symfony/http-kernel:8
 ```
+
+#### Pinning the previous minor
+
+A package can keep an older minor supported upstream while a newer minor is already the highest one. `update-with` passes temporary constraints to `composer update` as `--with` arguments (`composer.json` is not edited), and `expect-majors` with a minor proves what Composer resolved. A second job pins the previous minor:
+
+```yaml
+          dependency-versions: highest
+          unset-platform-php: "true"
+          update-with: |
+            symfony/dependency-injection:~8.1.0
+            symfony/http-kernel:~8.1.0
+          expect-majors: |
+            symfony/dependency-injection:8.1
+            symfony/http-kernel:8.1
+```
+
+The plain `highest` job above then proves the newest minor: list `:8.2`-style items there once 8.2 is the newest. The pinned job keeps the older minor of the range tested while upstream still supports it. `update-with` needs `dependency-versions: highest` or `lowest`; a package appears once.
 
 ### Lowest dependency versions
 

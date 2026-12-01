@@ -104,6 +104,10 @@ class ActionWiringTest(unittest.TestCase):
         self.assertEqual(step["with"]["dependency-versions"], "${{ inputs.dependency-versions }}")
         self.assertEqual(step["with"]["unset-platform-php"], "${{ inputs.unset-platform-php }}")
 
+    def test_update_with_is_passed_through_to_the_setup_step(self):
+        step = self.steps[SETUP_STEP]
+        self.assertEqual(step["with"]["update-with"], "${{ inputs.update-with }}")
+
     def test_both_actions_document_the_lowest_dependency_versions(self):
         for path in (ACTION, SETUP_ACTION):
             with self.subTest(action=path), open(path, encoding="utf-8") as handle:
