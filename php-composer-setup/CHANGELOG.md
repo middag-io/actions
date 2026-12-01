@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/middag-io/actions/compare/php-composer-setup-v1.4.1...php-composer-setup-v1.5.0) (2026-12-01)
+
+
+### Features
+
+* **php-composer-setup:** add update-with for temporary composer update constraints ([c9f6451](https://github.com/middag-io/actions/commit/c9f64510d300bc1cfea448e907fb07054239ec67))
+
 ## [1.4.1](https://github.com/middag-io/actions/compare/php-composer-setup-v1.4.0...php-composer-setup-v1.4.1) (2026-11-25)
 
 

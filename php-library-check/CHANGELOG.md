@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/middag-io/actions/compare/php-library-check-v1.4.1...php-library-check-v1.5.0) (2026-12-01)
+
+
+### Features
+
+* **php-library-check:** pass update-with and accept a minor in expect-majors ([99f652c](https://github.com/middag-io/actions/commit/99f652cf9c01d0d381dddf1a58ad54b230d9b655))
+
 ## [1.4.1](https://github.com/middag-io/actions/compare/php-library-check-v1.4.0...php-library-check-v1.4.1) (2026-11-25)
 
 
