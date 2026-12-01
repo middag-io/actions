@@ -39,6 +39,7 @@ def check_args(**overrides):
         "no_dev": "false",
         "optimize_autoloader": "false",
         "dependency_versions": "locked",
+        "update_with": "",
         "unset_platform_php": "false",
         "dry_run": "false",
     }
@@ -93,6 +94,51 @@ class BuildPlanTest(unittest.TestCase):
     def test_unknown_dependency_versions_is_rejected(self):
         with self.assertRaisesRegex(composer_setup.InputError, "locked, highest, lowest"):
             composer_setup.build_plan(check_args(dependency_versions="newest"), FIXTURE)
+
+    def test_update_with_adds_with_arguments_to_highest(self):
+        plan = composer_setup.build_plan(
+            check_args(dependency_versions="highest", update_with="symfony/console:~8.1.0,\npsr/log:^3.0\n"),
+            FIXTURE,
+        )
+        self.assertEqual(
+            plan["install-command"],
+            "composer update --no-interaction --prefer-dist --with symfony/console:~8.1.0 --with psr/log:^3.0",
+        )
+
+    def test_update_with_adds_with_arguments_to_lowest(self):
+        plan = composer_setup.build_plan(
+            check_args(dependency_versions="lowest", update_with="psr/log:>=2.0|<4"), FIXTURE
+        )
+        self.assertEqual(
+            plan["install-command"],
+            "composer update --no-interaction --prefer-dist --prefer-lowest --prefer-stable --with psr/log:>=2.0|<4",
+        )
+
+    def test_empty_update_with_changes_nothing(self):
+        plan = composer_setup.build_plan(check_args(dependency_versions="highest", update_with=" \n"), FIXTURE)
+        self.assertEqual(plan["install-command"], "composer update --no-interaction --prefer-dist")
+
+    def test_update_with_is_rejected_when_invalid(self):
+        cases = {
+            "bad name": "Symfony/Console:8",
+            "no constraint separator": "symfony/console",
+            "empty constraint": "symfony/console:",
+            "space in constraint": "symfony/console:>= 8.1",
+            "shell character": "symfony/console:8;rm",
+            "twice": "symfony/console:8.1.*, symfony/console:8.2.*",
+        }
+        for label, value in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(composer_setup.InputError, "update-with"):
+                composer_setup.build_plan(check_args(dependency_versions="highest", update_with=value), FIXTURE)
+
+    def test_update_with_needs_highest_or_lowest(self):
+        with self.assertRaisesRegex(composer_setup.InputError, "update-with needs dependency-versions"):
+            composer_setup.build_plan(check_args(update_with="symfony/console:8.1.*"), FIXTURE)
+
+    def test_update_with_reaches_the_action_steps(self):
+        text = (Path(__file__).resolve().parents[1] / "action.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("UPDATE_WITH: ${{ inputs.update-with }}"), 2)
+        self.assertEqual(text.count('--update-with="$UPDATE_WITH"'), 2)
 
     def test_unset_platform_php_plans_the_config_command(self):
         plan = composer_setup.build_plan(check_args(unset_platform_php="true"), FIXTURE)
@@ -439,6 +485,27 @@ class InstallTest(unittest.TestCase):
         run.assert_called_once_with(
             ["composer", "update", "--no-interaction", "--prefer-dist"], cwd=".", check=False
         )
+
+    def test_update_with_runs_as_an_argument_list(self):
+        with mock.patch.object(composer_setup.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            code, printed = run_quietly(
+                composer_setup.main,
+                ["install", "--dependency-versions=highest", "--update-with=symfony/console:~8.1.0"],
+            )
+        self.assertEqual(code, 0)
+        run.assert_called_once_with(
+            ["composer", "update", "--no-interaction", "--prefer-dist", "--with", "symfony/console:~8.1.0"],
+            cwd=".",
+            check=False,
+        )
+        self.assertIn("--with symfony/console:~8.1.0", printed)
+
+    def test_update_with_locked_fails_the_install_step(self):
+        with mock.patch.object(composer_setup.subprocess, "run") as run:
+            code, printed = run_quietly(composer_setup.main, ["install", "--update-with=symfony/console:8.1.*"])
+        self.assertEqual(code, 1)
+        self.assertIn("::error::update-with", printed)
+        run.assert_not_called()
 
     def test_lowest_runs_composer_update_prefer_lowest(self):
         with mock.patch.object(composer_setup.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:

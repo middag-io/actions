@@ -102,9 +102,15 @@ class InputTest(unittest.TestCase):
 
     def test_expect_majors_rejects_bad_items(self):
         for value in ("symfony/*:8", "Symfony/Console:8", "symfony/console:v8", "symfony/console:08",
-                      "symfony/console:8.1", "symfony/console 8", "console:8", "symfony/console:8; rm -rf /"):
+                      "symfony/console:8.", "symfony/console:8.01", "symfony/console:8.1.2", "symfony/console 8", "console:8", "symfony/console:8; rm -rf /"):
             with self.subTest(value=value), self.assertRaisesRegex(check.CheckError, "expect-majors"):
                 check.parse_expect_majors(value)
+
+    def test_expect_majors_takes_an_optional_minor(self):
+        self.assertEqual(
+            check.parse_expect_majors("symfony/http-kernel:8.1, symfony/console:8\npsr/log:3.0"),
+            (("symfony/http-kernel", "8.1"), ("symfony/console", 8), ("psr/log", "3.0")),
+        )
 
     def test_expect_majors_takes_every_composer_name_form(self):
         for name in ("vendor/pkg", "a-b/c_d.e", "a.b_c-d/e--f", "a1/b2", "0/0", "vendor/a.b-c_d--e"):
@@ -445,6 +451,31 @@ class MajorCheckTest(unittest.TestCase):
                 "symfony/console v7.4.23 is installed, expected major version 8",
                 "symfony/finder is not installed (expected major version 8)",
             ],
+        )
+
+    def test_minor_expectations(self):
+        expected = {"a/match": "8.1", "a/minor": "8.1", "a/major": "8.1", "a/missing": "8.1", "a/bare": 8}
+        installed = {"a/match": "v8.1.12", "a/minor": "v8.2.0", "a/major": "7.4.9", "a/bare": "8.3.1"}
+        self.assertEqual(
+            check.major_mismatches(expected, installed),
+            [
+                "a/minor v8.2.0 is installed, expected version 8.1.x",
+                "a/major 7.4.9 is installed, expected version 8.1.x",
+                "a/missing is not installed (expected version 8.1.x)",
+            ],
+        )
+
+    def test_minor_does_not_match_a_longer_minor(self):
+        self.assertEqual(
+            check.major_mismatches({"a/b": "8.1"}, {"a/b": "8.10.0"}),
+            ["a/b 8.10.0 is installed, expected version 8.1.x"],
+        )
+
+    def test_plan_keeps_a_number_for_a_major_and_a_string_for_a_minor(self):
+        _, _, record = plan(expect_majors="symfony/console:8\nsymfony/http-kernel:8.1")
+        self.assertEqual(record["expect-majors"], {"symfony/console": 8, "symfony/http-kernel": "8.1"})
+        self.assertEqual(
+            json.loads(record["outputs"]["expect-majors"]), {"symfony/console": 8, "symfony/http-kernel": "8.1"}
         )
 
     def test_a_branch_without_a_version_is_a_mismatch(self):

@@ -39,16 +39,19 @@ from typing import Mapping, Sequence
 
 PHP_VERSION_RE = re.compile(r"\d+\.\d+")
 COMPOSER_SCRIPT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]*")
-# One expect-majors item: <vendor>/<package>:<major>, a Composer package name
-# (https://getcomposer.org/doc/04-schema.md#name) and a major version.
+# One expect-majors item: <vendor>/<package>:<major> or
+# <vendor>/<package>:<major>.<minor>, a Composer package name
+# (https://getcomposer.org/doc/04-schema.md#name) and a major version, with an
+# optional minor version.
 # Same language as the Composer name pattern, but each repeated group starts
 # with a mandatory separator, so a run of characters splits only one way and
 # matching stays linear (no catastrophic backtracking).
 EXPECT_MAJOR_RE = re.compile(
-    r"(?P<name>[a-z0-9]+(?:[_.-][a-z0-9]+)*/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*):(?P<major>0|[1-9][0-9]*)"
+    r"(?P<name>[a-z0-9]+(?:[_.-][a-z0-9]+)*/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*):(?P<major>0|[1-9][0-9]*)(?:\.(?P<minor>0|[1-9][0-9]*))?"
 )
-# Major version of an installed package: "v8.1.11", "8.1.11", "8.1.x-dev".
-INSTALLED_MAJOR_RE = re.compile(r"v?(0|[1-9][0-9]*)\.")
+# Major and minor version of an installed package: "v8.1.11", "8.1.11",
+# "8.1.x-dev".
+INSTALLED_MAJOR_RE = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)?")
 SHOW_COMMAND = ("composer", "show", "--format=json", "--no-interaction")
 # Prints the absolute vendor directory, after config.vendor-dir and
 # COMPOSER_VENDOR_DIR.
@@ -86,7 +89,7 @@ class Options:
     static_scripts: tuple[str, ...]
     composer_scripts: tuple[str, ...]
     test_script: str
-    expect_majors: tuple[tuple[str, int], ...] = ()
+    expect_majors: tuple[tuple[str, int | str], ...] = ()
     dependency_versions: str = "locked"
     tool_cache_paths: tuple[str, ...] = ()
 
@@ -122,16 +125,18 @@ def check_script(name: str, value: str) -> str:
     return value
 
 
-def parse_expect_majors(value: str) -> tuple[tuple[str, int], ...]:
-    """Parses expect-majors: <vendor>/<package>:<major> items, one per package."""
-    items: dict[str, int] = {}
+def parse_expect_majors(value: str) -> tuple[tuple[str, int | str], ...]:
+    """Parses expect-majors: <vendor>/<package>:<major> or :<major>.<minor>
+    items, one per package. A bare major stays an int; major.minor is the
+    string "<major>.<minor>"."""
+    items: dict[str, int | str] = {}
     for item in split_list(value):
         match = EXPECT_MAJOR_RE.fullmatch(item)
         if not match:
-            raise CheckError(f"input expect-majors: {item!r} is not <vendor>/<package>:<major>")
+            raise CheckError(f"input expect-majors: {item!r} is not <vendor>/<package>:<major> or <vendor>/<package>:<major>.<minor>")
         if match["name"] in items:
             raise CheckError(f"input expect-majors names {match['name']} twice")
-        items[match["name"]] = int(match["major"])
+        items[match["name"]] = int(match["major"]) if match["minor"] is None else f"{match['major']}.{match['minor']}"
     return tuple(items.items())
 
 
@@ -278,8 +283,8 @@ def command_plan(args: argparse.Namespace) -> int:
     )
     kind = "static checks and tests" if options.static_checks else "tests"
     print(f"PHP {options.php_version}: {kind}.")
-    for name, major in options.expect_majors:
-        print(("Would check: " if dry_run else "Will check: ") + f"{name} installed at major version {major}")
+    for name, expected in options.expect_majors:
+        print(("Would check: " if dry_run else "Will check: ") + f"{name} installed at {describe_expected(expected)}")
     if cache:
         key = f"{cache.prefix}<hash of the installed dependencies>-{cache.commit}"
         print(("Would" if dry_run else "Will") + f" restore and save the tool caches {', '.join(cache.paths)}, key {key}")
@@ -378,21 +383,35 @@ def installed_versions(directory: str) -> dict[str, str]:
     return {package.get("name", ""): package.get("version", "") for package in installed if isinstance(package, dict)}
 
 
-def major_mismatches(expected: Mapping[str, int], installed: Mapping[str, str]) -> list[str]:
-    """Returns one message per package of expected that is missing or at another major."""
+def describe_expected(expected: int | str) -> str:
+    """Words for an expected version: "major version 8" or "version 8.1.x"."""
+    return f"major version {expected}" if isinstance(expected, int) else f"version {expected}.x"
+
+
+def matches_expected(expected: int | str, version: str) -> bool:
+    match = INSTALLED_MAJOR_RE.match(version)
+    if not match:
+        return False
+    if isinstance(expected, int):
+        return int(match.group(1)) == expected
+    major, minor = expected.split(".")
+    return match.group(1) == major and match.group(2) == minor
+
+
+def major_mismatches(expected: Mapping[str, int | str], installed: Mapping[str, str]) -> list[str]:
+    """Returns one message per package of expected that is missing or at another major (or minor)."""
     mismatches = []
-    for name, major in expected.items():
+    for name, wanted in expected.items():
         version = installed.get(name)
         if version is None:
-            mismatches.append(f"{name} is not installed (expected major version {major})")
+            mismatches.append(f"{name} is not installed (expected {describe_expected(wanted)})")
             continue
-        match = INSTALLED_MAJOR_RE.match(version)
-        if not match or int(match.group(1)) != major:
-            mismatches.append(f"{name} {version} is installed, expected major version {major}")
+        if not matches_expected(wanted, version):
+            mismatches.append(f"{name} {version} is installed, expected {describe_expected(wanted)}")
     return mismatches
 
 
-def check_majors(directory: str, expected: Mapping[str, int]) -> None:
+def check_majors(directory: str, expected: Mapping[str, int | str]) -> None:
     if not expected:
         return
     installed = installed_versions(directory)
@@ -400,7 +419,7 @@ def check_majors(directory: str, expected: Mapping[str, int]) -> None:
     if mismatches:
         raise CheckError("expect-majors: " + "; ".join(mismatches))
     for name in expected:
-        print(f"{name} {installed[name]}: major version {expected[name]} as expected.")
+        print(f"{name} {installed[name]}: {describe_expected(expected[name])} as expected.")
 
 
 def command_run(args: argparse.Namespace) -> int:

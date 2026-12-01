@@ -85,6 +85,16 @@ inputs:
       install true.
     required: false
     default: locked
+  update-with:
+    description: >-
+      Temporary version constraints for dependency-versions highest or
+      lowest, as <vendor>/<package>:<constraint>, separated by commas or new
+      lines (for example symfony/console:~8.1.0). Each item becomes a --with
+      argument of composer update; composer.json is not edited. A constraint
+      is one token without spaces or commas. Empty adds none. Needs
+      dependency-versions highest or lowest.
+    required: false
+    default: ""
   unset-platform-php:
     description: >-
       Remove config.platform.php from composer.json in the checkout before
@@ -132,6 +142,7 @@ runs:
         NO_DEV: ${{ inputs.no-dev }}
         OPTIMIZE_AUTOLOADER: ${{ inputs.optimize-autoloader }}
         DEPENDENCY_VERSIONS: ${{ inputs.dependency-versions }}
+        UPDATE_WITH: ${{ inputs.update-with }}
         UNSET_PLATFORM_PHP: ${{ inputs.unset-platform-php }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
@@ -150,6 +161,7 @@ runs:
           --no-dev="$NO_DEV" \
           --optimize-autoloader="$OPTIMIZE_AUTOLOADER" \
           --dependency-versions="$DEPENDENCY_VERSIONS" \
+          --update-with="$UPDATE_WITH" \
           --unset-platform-php="$UNSET_PLATFORM_PHP" \
           --dry-run="$DRY_RUN"
 
@@ -236,6 +248,7 @@ runs:
         NO_DEV: ${{ inputs.no-dev }}
         OPTIMIZE_AUTOLOADER: ${{ inputs.optimize-autoloader }}
         DEPENDENCY_VERSIONS: ${{ inputs.dependency-versions }}
+        UPDATE_WITH: ${{ inputs.update-with }}
         UNSET_PLATFORM_PHP: ${{ inputs.unset-platform-php }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/composer_setup.py" install \
@@ -243,4 +256,5 @@ runs:
           --no-dev="$NO_DEV" \
           --optimize-autoloader="$OPTIMIZE_AUTOLOADER" \
           --dependency-versions="$DEPENDENCY_VERSIONS" \
+          --update-with="$UPDATE_WITH" \
           --unset-platform-php="$UNSET_PLATFORM_PHP"
