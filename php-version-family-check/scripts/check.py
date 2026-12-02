@@ -1,8 +1,8 @@
 """Checks a pull request against the window of a version family.
 
-A version family is a set of packages that share MAJOR.MINOR. A feature
-waits for a family MINOR window, and a breaking change for a family MAJOR
-window. The window comes from one input (usually a repository variable):
+A version family is a set of packages that share the MAJOR (and, in family
+mode, the MINOR). A feature waits for a MINOR window, and a breaking change
+for a family MAJOR window. The window comes from one input (usually a repository variable):
 
 - empty: closed;
 - "X.Y" with Y > 0: a family MINOR window;
@@ -13,9 +13,9 @@ least per-lib-from and is not a prerelease, the packages share only the
 MAJOR and each one bumps its own MINOR. A MINOR window is then a per-lib
 MINOR window of that package: it opens only when Y is the MINOR of the
 package version plus one (same MAJOR), a feature passes in it, a breaking
-change still needs a MAJOR window, and every Release-As footer is refused
-(release-please derives the MINOR from the feat commits). A MAJOR window
-is unchanged. With per-lib-from empty, the behaviour is the family one.
+change still needs a MAJOR window, and the only Release-As footer allowed
+is the first version of that minor, X.Y.0 (the package cuts its own minor
+with it; no candidate). A MAJOR window is unchanged. With per-lib-from empty, the behaviour is the family one.
 
 A MINOR window never opens while the package version is a prerelease
 (X.Y.Z-rc.N): the freeze of a candidate is real from its first candidate
@@ -43,7 +43,8 @@ a merge commit (commits base..head), and fails when:
   window is open and the footer names its first version X.Y.0 or a release
   candidate of it, X.Y.0-rc.N (N a number from 1, no leading zero): a
   family MINOR or MAJOR is one coordinated version, never one package's
-  own. In a per-lib MINOR window every Release-As footer fails.
+  own. In a per-lib MINOR window only Release-As: X.Y.0 of that window
+  passes.
 
 family-from may be a prerelease (2.0.0-rc.1): feat is then gated from the
 first release candidate on, which freezes the family during its candidates.
@@ -106,8 +107,8 @@ GUIDANCE = (
     "base branch into it (never rebase or force-push). When the window opens, re-run this check, or "
     "push a merge of the base branch (a re-run reads the title and the commits of the original event). "
     "A family version (Release-As) is set by whoever coordinates the family release, not by one "
-    "pull request; in per-lib mode no Release-As is allowed, because release-please derives the minor "
-    "from the feat commits. A removal is first a deprecation in a MINOR and leaves in the next family MAJOR. If a commit "
+    "pull request; in per-lib mode the only Release-As allowed is the first version of the open "
+    "window of this package (X.Y.0), which cuts its minor. A removal is first a deprecation in a MINOR and leaves in the next family MAJOR. If a commit "
     "carries the wrong type (for example a fix typed as feat), do not rewrite this branch: open a new "
     "pull request whose commits carry the right type."
 )
@@ -243,7 +244,7 @@ def evaluate(window_kind, feat_gated, messages, window_label=None, window_target
     the base version); window_target is its first version, or None.
     """
     window_label = window_label or window_kind
-    allowed_release = format_version(window_target) if window_kind in (MINOR, MAJOR) and window_target else None
+    allowed_release = format_version(window_target) if window_kind in (MINOR, MAJOR, PER_LIB_MINOR) and window_target else None
     findings = []
     for label, message in messages:
         commit_type, breaking = parse_message(message)
@@ -256,10 +257,11 @@ def evaluate(window_kind, feat_gated, messages, window_label=None, window_target
             findings.append(f"{label}: type feat needs an open family window (MINOR X.Y or MAJOR X.0; in per-lib mode the minor must be the manifest minor + 1); the window is {window_label}")
         for version in release_as_versions(message):
             if window_kind == PER_LIB_MINOR:
-                findings.append(
-                    f"{label}: a Release-As footer ({version or 'empty'}) is refused in per-lib mode; "
-                    f"the window is {window_label}: release-please derives the minor from the feat commits"
-                )
+                if version.lstrip("vV") != allowed_release:
+                    findings.append(
+                        f"{label}: a Release-As footer ({version or 'empty'}) is not the minor of this package's "
+                        f"window; the window is {window_label}, which allows only Release-As: {allowed_release}"
+                    )
             elif allowed_release is None or not is_allowed_release(version, allowed_release):
                 expected = f"only Release-As: {allowed_release} or {allowed_release}-rc.N" if allowed_release else "no Release-As"
                 findings.append(

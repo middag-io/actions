@@ -55,7 +55,7 @@ Opt-in, with `per-lib-from` (for example `2.0.0`). Empty keeps the family behavi
 - it opens only when `Y` is the MINOR of the package version plus one, with the same MAJOR (package at `2.3.x`, window `2.4`). Any other `Y` (window `2.6` on `2.3.x`) leaves the window closed, and the annotation says why;
 - `feat` passes, and `window-kind` is `per-lib-minor`;
 - a breaking change still fails: it needs a MAJOR window;
-- every `Release-As` footer fails, a `X.Y.0` or `X.Y.0-rc.N` of the window included: release-please derives the next minor from the `feat` commits, and a free `Release-As` could jump from `2.3` to `2.6`;
+- the only `Release-As` footer that passes is `X.Y.0` of the window (`Release-As: 2.4.0` on `2.3.x`): the package cuts its own minor with it, which a release-please configuration with `versioning: always-bump-patch` needs. Any other value (a candidate `2.4.0-rc.N`, a jump to `2.6.0`, a `3.0.0`) fails;
 - a MAJOR window `X.0` is unchanged: features and breaking changes pass, and `Release-As: X.0.0` or `X.0.0-rc.N` is allowed, because the MAJOR stays coordinated.
 
 The window closes by itself when the minor is released: with the package at `2.4.0` the window `2.4` is no longer ahead. Packages below `per-lib-from` keep the family behaviour.
@@ -87,7 +87,7 @@ Nothing. The component writes no file in the repository and publishes nothing.
 | --- | --- | --- |
 | `window` | empty | The window: empty, `X.Y` or `X.0`. Surrounding white space is ignored. |
 | `family-from` | empty | Package version from which a `feat` needs an open window. May be a prerelease (`2.0.0-rc.1`): the family is frozen from its first candidate. |
-| `per-lib-from` | empty | Opt-in per-lib mode: from this package version (SemVer, for example `2.0.0`) a MINOR window is per package, open only for the next minor, with no `Release-As`. Empty keeps the family behaviour. |
+| `per-lib-from` | empty | Opt-in per-lib mode: from this package version (SemVer, for example `2.0.0`) a MINOR window is per package, open only for the next minor, with `Release-As: X.Y.0` of that minor as the only footer allowed. Empty keeps the family behaviour. |
 | `manifest-file` | `.release-please-manifest.json` | release-please manifest, read at the base commit. |
 | `package` | `.` | Key of the package in the manifest. |
 | `title` | none (required) | Title to check. |
