@@ -64,7 +64,7 @@ Do this when every candidate is accepted.
 1. **Reopen the window** (`PHP_LIBS_OPEN_RELEASE=2.0`) on each repository of the family, because a final version cannot be named while the window is closed.
 2. **Per library, one PR**, layer 0 first, each after the layers it requires are final and on Packagist:
    - commit footer `Release-As: 2.0.0`;
-   - revert the three release-please keys (`versioning`, `prerelease-type`, `prerelease`) to what they were before the cut;
+   - remove `prerelease-type` and `prerelease` from the release-please configuration and set `versioning` to `always-bump-patch`, so that a `feat` alone never cuts a minor (see "Per-lib minor");
    - sibling constraints back to `^2.0`;
    - `family-from: 2.0.0`, and `per-lib-from: 2.0.0` next to it (the opt-in of "Per-lib minor"). Set `per-lib-from` only here, in the promotion PR of the library, never in a cut PR: during the candidates the family freeze applies.
 3. **Merge, run the release workflow, merge the release pull request.** Verify the tag `v2.0.0`, that the GitHub release is **not** flagged prerelease, and that Packagist lists `2.0.0`.
@@ -75,8 +75,8 @@ Do this when every candidate is accepted.
 
 From `per-lib-from` on, the libraries share only the MAJOR: each one cuts its own minor, when it has a `feat` to ship.
 
-- The product owner opens the window on one repository: `gh variable set PHP_LIBS_OPEN_RELEASE --repo <owner>/<library> --body 2.4`, where `2.4` is the minor of that library plus one. Other values (`2.6` on a library at `2.3.x`) leave the window closed, and the check says why.
-- A `Release-As` footer is refused in a per-lib window: release-please derives the minor from the `feat` commits.
+- Whoever coordinates the releases of the family opens and clears the window of each repository; they hold a standing authorization to do so, so a minor does not wait for a separate approval. The window is a **repository** variable, never an organization one: `gh variable set PHP_LIBS_OPEN_RELEASE --repo <owner>/<library> --body 2.4`, where `2.4` is the minor of that library plus one. Other values (`2.6` on a library at `2.3.x`) leave the window closed, and the check says why.
+- A `fix` cuts a patch with no window. A `feat` passes only while the window is open, and with `versioning: always-bump-patch` it does not move the minor by itself: the minor is cut by a commit with the footer `Release-As: 2.4.0`, the only `Release-As` the per-lib window accepts.
 - The release closes the window by itself (`2.4.0` in the manifest). Delete the repository variable afterwards.
 - A breaking change still waits for a family MAJOR window (`3.0`), set per repository, layer by layer, as in the cut above.
 - A library that needs a new API of a sibling raises its constraint to `^2.N` after the sibling's tag is on Packagist.
@@ -95,7 +95,7 @@ Rehearse the whole procedure before the real cut, on throwaway repositories (or 
 2. Confirm for each library: the tag, the prerelease flag, the package listing, the freeze (a `feat` pull request fails, a `fix` pull request passes and bumps `rc.2`).
 3. Promote with `Release-As: 2.0.0` and confirm the release is not flagged prerelease.
 4. Confirm that a pull request with `Release-As: 3.0.0-rc.1` in window `2.0`, a `rc.0` footer and a `beta` footer all fail.
-5. With `per-lib-from: 2.0.0` set, open a per-lib minor on one throwaway repository (`--body 2.1`), cut `2.1.0` with a `feat`, and check that the window closes by itself and that `Release-As` and a window of another minor (`2.5`) are refused.
+5. With `per-lib-from: 2.0.0` set, open a per-lib minor on one throwaway repository (`--body 2.1`), cut `2.1.0` with a `feat`, and check that `Release-As: 2.1.0` passes, that the window closes by itself, and that another `Release-As` (`2.1.0-rc.1`, `2.2.0`) and a window of another minor (`2.5`) are refused.
 6. Delete the throwaway repositories and variables.
 
 ## Rollback

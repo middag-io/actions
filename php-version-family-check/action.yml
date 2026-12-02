@@ -7,7 +7,7 @@ name: PHP version family check
 description: >-
   Fails a pull request whose title or commits carry a feature while the
   version family window is closed, a breaking change outside a family
-  MAJOR window, or a Release-As footer other than the open window's (none in per-lib mode). Reads the package version from the release-please manifest
+  MAJOR window, or a Release-As footer other than the open window's (in per-lib mode, only X.Y.0 of the window). Reads the package version from the release-please manifest
   of the base commit. Publishes nothing.
 
 inputs:
@@ -20,7 +20,7 @@ inputs:
     required: false
     default: ""
   per-lib-from:
-    description: Opt-in per-lib mode. From this package version (SemVer, never a prerelease in effect) a MINOR window is per package - open only for the next minor of the package, features pass, no Release-As - and only the MAJOR is shared. Empty keeps the family behaviour.
+    description: Opt-in per-lib mode. From this package version (SemVer, never a prerelease in effect) a MINOR window is per package - open only for the next minor of the package, features pass, only Release-As X.Y.0 of the window - and only the MAJOR is shared. Empty keeps the family behaviour.
     required: false
     default: ""
   manifest-file:
