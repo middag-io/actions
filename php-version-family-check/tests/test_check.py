@@ -442,13 +442,22 @@ class PerLibTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("needs a family MAJOR window", out)
 
-    def test_every_release_as_is_refused(self):
-        for footer in ("2.4.0", "2.4.0-rc.1", "2.6.0", "3.0.0"):
+    def test_release_as_of_the_window_minor_passes(self):
+        status, _, outputs = self.per_lib("2.3.0", "chore: cut the minor\n\nRelease-As: 2.4.0")
+        self.assertEqual((status, outputs["window-kind"], outputs["result"]), (0, "per-lib-minor", "pass"))
+        self.assertEqual(self.per_lib("2.3.4", "feat: x\n\nrelease-as: v2.4.0")[0], 0)
+
+    def test_any_other_release_as_is_refused(self):
+        for footer in ("2.4.0-rc.1", "2.4.1", "2.6.0", "3.0.0", ""):
             with self.subTest(footer=footer):
                 status, out, _ = self.per_lib("2.3.0", f"chore: x\n\nRelease-As: {footer}")
                 self.assertEqual(status, 1)
-                self.assertIn("refused in per-lib mode", out)
-                self.assertIn("derives the minor from the feat commits", out)
+                self.assertIn("allows only Release-As: 2.4.0", out)
+
+    def test_release_as_is_refused_when_the_per_lib_window_is_closed(self):
+        status, out, outputs = self.per_lib("2.3.0", "chore: x\n\nRelease-As: 2.6.0", window="2.6")
+        self.assertEqual((status, outputs["window-kind"]), (1, "closed"))
+        self.assertIn("allows no Release-As", out)
 
     def test_major_window_is_unchanged_in_per_lib_mode(self):
         status, _, outputs = self.per_lib("2.3.0", "feat!: x\n\nRelease-As: 3.0.0", window="3.0")
