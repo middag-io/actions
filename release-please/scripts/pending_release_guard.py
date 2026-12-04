@@ -143,19 +143,21 @@ def pending_tags(api, repo, merge_sha, config_file, manifest_file):
 
 
 def merged_pending_prs(api, repo, target_branch):
-    """Returns [(number, merge commit sha)] of merged pull requests into target_branch labelled as pending."""
+    """Returns [(number, merge commit sha)] of merged pull requests into target_branch labelled as pending.
+
+    Reads the pulls API, which a token with pull-requests read can reach; the
+    issues API would need an issues permission that a release App may not have.
+    """
     found = []
-    label = urllib.parse.quote(LABEL, safe="")
+    base = urllib.parse.quote(target_branch, safe="")
     for page in range(1, MAX_PAGES + 1):
-        issues = api(f"repos/{repo}/issues?labels={label}&state=closed&per_page=100&page={page}") or []
-        for issue in issues:
-            if "pull_request" not in issue:
-                continue
-            pull = api(f"repos/{repo}/pulls/{issue['number']}")
-            if not isinstance(pull, dict) or not pull.get("merged_at") or pull["base"]["ref"] != target_branch:
+        pulls = api(f"repos/{repo}/pulls?state=closed&base={base}&sort=updated&direction=desc&per_page=100&page={page}") or []
+        for pull in pulls:
+            labels = {label.get("name") for label in pull.get("labels") or [] if isinstance(label, dict)}
+            if LABEL not in labels or not pull.get("merged_at"):
                 continue
             found.append((pull["number"], pull["merge_commit_sha"]))
-        if len(issues) < 100:
+        if len(pulls) < 100:
             break
     return found
 

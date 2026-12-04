@@ -27,6 +27,7 @@ REPO = "o/r"
 MERGE = "m" * 40
 TIP = "t" * 40
 CI_AT_TIP = f"repos/{REPO}/contents/.github/workflows?ref={TIP}"
+PULLS = f"repos/{REPO}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
 CI_AT_MERGE = f"repos/{REPO}/contents/.github/workflows?ref={MERGE}"
 TAG = f"repos/{REPO}/git/matching-refs/tags/alpha-check-v1.1.0"
 
@@ -103,18 +104,23 @@ class RuleTest(unittest.TestCase):
         (message,) = run_check(self.table)
         self.assertNotIn("beta-check", message)
 
-    def test_an_unmerged_or_other_branch_pull_request_is_ignored(self):
+    def test_an_unmerged_or_unlabelled_pull_request_is_ignored(self):
         self.table[CI_AT_TIP] = tip_files(("ci.yml", "a2"), ("release.yml", "b1"))
-        pull = f"repos/{REPO}/pulls/7"
-        self.table[pull]["merged_at"] = None
+        pulls = self.table[PULLS]
+        pulls[0]["merged_at"] = None
         self.assertEqual(run_check(self.table), [])
-        self.table[pull]["merged_at"] = "2030-01-01T00:00:00Z"
-        self.table[pull]["base"]["ref"] = "other"
+        pulls[0]["merged_at"] = "2030-01-01T00:00:00Z"
+        pulls[0]["labels"] = [{"name": "autorelease: tagged"}]
         self.assertEqual(run_check(self.table), [])
 
+    def test_the_pull_requests_come_from_the_pulls_api_not_the_issues_api(self):
+        api = fake(self.table)
+        guard.check(api, REPO, "", "c.json", "m.json")
+        self.assertTrue(any(call.startswith(f"repos/{REPO}/pulls?") for call in api.calls))
+        self.assertFalse([call for call in api.calls if "/issues" in call])
+
     def test_no_pending_pull_request_makes_no_workflow_call(self):
-        key = f"repos/{REPO}/issues?labels=autorelease%3A%20pending&state=closed&per_page=100&page=1"
-        self.table[key] = []
+        self.table[PULLS] = []
         api = fake(self.table)
         self.assertEqual(guard.check(api, REPO, "", "c.json", "m.json"), [])
         self.assertFalse([call for call in api.calls if "contents" in call])
