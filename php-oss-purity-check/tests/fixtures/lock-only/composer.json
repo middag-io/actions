@@ -1,0 +1,6 @@
+{
+    "name": "acme/lock-only",
+    "require": {
+        "acme/bridge": "^1.0"
+    }
+}

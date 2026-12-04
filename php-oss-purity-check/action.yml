@@ -1,0 +1,95 @@
+# Composite action: fails when an open-source PHP package depends on, calls or
+# imports a package, binary or namespace of a denylist that the caller sets.
+# Needs no PHP and no Composer: it reads composer.json, composer.lock, bin/,
+# the workflows and the PHP sources with the Python of the runner.
+# See README.md next to this file for the inputs, what the action deletes
+# (nothing) and the permissions it needs.
+name: PHP OSS purity check
+description: >-
+  Scans composer.json, composer.lock, bin/, .github/workflows/ and the PHP
+  source directories for the forbidden packages, binaries and namespaces given
+  in the inputs, and fails on any hit. Publishes and deletes nothing.
+
+inputs:
+  path:
+    description: Directory of the package, relative to the checkout.
+    required: false
+    default: "."
+  forbidden-packages:
+    description: >-
+      Composer package names or regular expressions that must match a whole
+      name, separated by commas or new lines. Searched in composer.json
+      (require, require-dev) and composer.lock (packages, packages-dev).
+    required: false
+    default: ""
+  forbidden-binaries:
+    description: >-
+      Binary names, separated by commas or new lines. Searched in the scripts
+      of composer.json, in the files under bin/ and in .github/workflows/.
+    required: false
+    default: ""
+  forbidden-namespaces:
+    description: >-
+      PHP namespace prefixes such as Vendor\Package, separated by commas or new
+      lines. Searched in the PHP files of source-directories.
+    required: false
+    default: ""
+  source-directories:
+    description: Directories of PHP source, relative to path, separated by commas or new lines. A missing one is skipped.
+    required: false
+    default: src, classes
+  dry-run:
+    description: Validate the inputs and print what would be scanned only; no scan (true or false).
+    required: false
+    default: "false"
+
+outputs:
+  violations:
+    description: Number of violations found (empty in a dry run).
+    value: ${{ steps.scan.outputs.violations }}
+  scanned-files:
+    description: Number of files read (empty in a dry run).
+    value: ${{ steps.scan.outputs.scanned-files }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        FORBIDDEN_PACKAGES: ${{ inputs.forbidden-packages }}
+        FORBIDDEN_BINARIES: ${{ inputs.forbidden-binaries }}
+        FORBIDDEN_NAMESPACES: ${{ inputs.forbidden-namespaces }}
+        SOURCE_DIRECTORIES: ${{ inputs.source-directories }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" plan \
+          --workspace="$GITHUB_WORKSPACE" \
+          --path="$CHECK_PATH" \
+          --forbidden-packages="$FORBIDDEN_PACKAGES" \
+          --forbidden-binaries="$FORBIDDEN_BINARIES" \
+          --forbidden-namespaces="$FORBIDDEN_NAMESPACES" \
+          --source-directories="$SOURCE_DIRECTORIES" \
+          --dry-run="$DRY_RUN"
+
+    - name: Scan for proprietary dependencies
+      id: scan
+      if: ${{ inputs.dry-run != 'true' }}
+      shell: bash
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        FORBIDDEN_PACKAGES: ${{ inputs.forbidden-packages }}
+        FORBIDDEN_BINARIES: ${{ inputs.forbidden-binaries }}
+        FORBIDDEN_NAMESPACES: ${{ inputs.forbidden-namespaces }}
+        SOURCE_DIRECTORIES: ${{ inputs.source-directories }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" run \
+          --workspace="$GITHUB_WORKSPACE" \
+          --path="$CHECK_PATH" \
+          --forbidden-packages="$FORBIDDEN_PACKAGES" \
+          --forbidden-binaries="$FORBIDDEN_BINARIES" \
+          --forbidden-namespaces="$FORBIDDEN_NAMESPACES" \
+          --source-directories="$SOURCE_DIRECTORIES" \
+          --github-output="$GITHUB_OUTPUT" \
+          --summary-file="$GITHUB_STEP_SUMMARY"

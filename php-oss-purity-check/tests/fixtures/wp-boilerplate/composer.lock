@@ -1,0 +1,362 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "d09335b9518f0095c77d0ec1d33dbb1b",
+    "packages": [
+        {
+            "name": "composer/installers",
+            "version": "v2.3.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/composer/installers.git",
+                "reference": "12fb2dfe5e16183de69e784a7b84046c43d97e8e"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/composer/installers/zipball/12fb2dfe5e16183de69e784a7b84046c43d97e8e",
+                "reference": "12fb2dfe5e16183de69e784a7b84046c43d97e8e",
+                "shasum": ""
+            },
+            "require": {
+                "composer-plugin-api": "^1.0 || ^2.0",
+                "php": "^7.2 || ^8.0"
+            },
+            "type": "composer-plugin",
+            "license": [
+                "MIT"
+            ]
+        },
+        {
+            "name": "acme-io/framework",
+            "version": "v2.0.0-rc.4",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/acme-io/acme-php-framework.git",
+                "reference": "d7550a6531130de35a7a05158fb1129256c05a4b"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/acme-io/acme-php-framework/zipball/d7550a6531130de35a7a05158fb1129256c05a4b",
+                "reference": "d7550a6531130de35a7a05158fb1129256c05a4b",
+                "shasum": ""
+            },
+            "require": {
+                "ext-intl": "*",
+                "ext-json": "*",
+                "ext-mbstring": "*",
+                "ext-pdo": "*",
+                "acme-io/ui": "^2.0.0-rc.1",
+                "monolog/monolog": "^3.0",
+                "nyholm/psr7": "^1.8",
+                "php": "^8.3",
+                "psr/clock": "^1.0",
+                "psr/container": "^2.0",
+                "psr/http-client": "^1.0",
+                "psr/http-factory": "^1.0",
+                "psr/http-message": "^1.0 || ^2.0",
+                "psr/http-server-handler": "^1.0",
+                "psr/http-server-middleware": "^1.0",
+                "psr/log": "^3.0",
+                "psr/simple-cache": "^2.0 || ^3.0",
+                "symfony/cache": "^7.4 || ^8.1",
+                "symfony/clock": "^7.4 || ^8.1",
+                "symfony/dependency-injection": "^7.4 || ^8.1",
+                "symfony/deprecation-contracts": "^3.5",
+                "symfony/event-dispatcher-contracts": "^3.0",
+                "symfony/http-client": "^7.4 || ^8.1",
+                "symfony/http-foundation": "^7.4 || ^8.1",
+                "symfony/http-kernel": "^7.4 || ^8.1",
+                "symfony/messenger": "^7.4 || ^8.1",
+                "symfony/property-access": "^7.4 || ^8.1",
+                "symfony/property-info": "^7.4 || ^8.1",
+                "symfony/psr-http-message-bridge": "^7.4 || ^8.1",
+                "symfony/routing": "^7.4 || ^8.1",
+                "symfony/serializer": "^7.4 || ^8.1",
+                "symfony/translation-contracts": "^3.0",
+                "symfony/uid": "^7.4 || ^8.1",
+                "symfony/validator": "^7.4 || ^8.1"
+            },
+            "type": "library",
+            "license": [
+                "Apache-2.0"
+            ]
+        },
+        {
+            "name": "acme-io/ui",
+            "version": "v2.0.0-rc.3",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/acme-io/acme-php-ui.git",
+                "reference": "9d982b1fe9392a173488cd3f6a14a0ee6caa4541"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/acme-io/acme-php-ui/zipball/9d982b1fe9392a173488cd3f6a14a0ee6caa4541",
+                "reference": "9d982b1fe9392a173488cd3f6a14a0ee6caa4541",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^8.3"
+            },
+            "type": "library",
+            "license": [
+                "Apache-2.0"
+            ]
+        },
+        {
+            "name": "acme-io/wordpress",
+            "version": "v2.0.0-rc.2",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/acme-io/acme-php-wordpress.git",
+                "reference": "654acdf7baa4bdc559dd170185abea3865378f26"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/acme-io/acme-php-wordpress/zipball/654acdf7baa4bdc559dd170185abea3865378f26",
+                "reference": "654acdf7baa4bdc559dd170185abea3865378f26",
+                "shasum": ""
+            },
+            "require": {
+                "ext-json": "*",
+                "acme-io/framework": "^2.0.0-rc.4",
+                "nyholm/psr7": "^1.8",
+                "php": "^8.3",
+                "psr/container": "^2.0",
+                "psr/http-message": "^1.1 || ^2.0",
+                "psr/log": "^3.0",
+                "psr/simple-cache": "^2.0 || ^3.0",
+                "symfony/dependency-injection": "^7.4 || ^8.1",
+                "symfony/event-dispatcher-contracts": "^3.0",
+                "symfony/http-foundation": "^7.4 || ^8.1",
+                "symfony/psr-http-message-bridge": "^7.4 || ^8.1",
+                "symfony/routing": "^7.4 || ^8.1"
+            },
+            "type": "library",
+            "license": [
+                "Apache-2.0"
+            ]
+        },
+        {
+            "name": "psr/container",
+            "version": "2.0.2",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/php-fig/container.git",
+                "reference": "c71ecc56dfe541dbd90c5360474fbc405f8d5963"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/php-fig/container/zipball/c71ecc56dfe541dbd90c5360474fbc405f8d5963",
+                "reference": "c71ecc56dfe541dbd90c5360474fbc405f8d5963",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=7.4.0"
+            },
+            "type": "library",
+            "license": [
+                "MIT"
+            ]
+        },
+        {
+            "name": "psr/log",
+            "version": "3.0.2",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/php-fig/log.git",
+                "reference": "f16e1d5863e37f8d8c2a01719f5b34baa2b714d3"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/php-fig/log/zipball/f16e1d5863e37f8d8c2a01719f5b34baa2b714d3",
+                "reference": "f16e1d5863e37f8d8c2a01719f5b34baa2b714d3",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=8.0.0"
+            },
+            "type": "library",
+            "license": [
+                "MIT"
+            ]
+        }
+    ],
+    "packages-dev": [
+        {
+            "name": "brain/monkey",
+            "version": "2.8.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/Brain-WP/BrainMonkey.git",
+                "reference": "7a7aa42265247fae63e38eebd9d6512a499238a2"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/Brain-WP/BrainMonkey/zipball/7a7aa42265247fae63e38eebd9d6512a499238a2",
+                "reference": "7a7aa42265247fae63e38eebd9d6512a499238a2",
+                "shasum": ""
+            },
+            "require": {
+                "antecedent/patchwork": "^2.2.5",
+                "mockery/mockery": "~1.3.6 || ~1.4.4 || ~1.5.1 || ^1.6.13",
+                "php": ">=7.2.0"
+            },
+            "type": "library",
+            "license": [
+                "MIT"
+            ]
+        },
+        {
+            "name": "friendsofphp/php-cs-fixer",
+            "version": "v3.95.32",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/PHP-CS-Fixer/PHP-CS-Fixer.git",
+                "reference": "c12acc751f4039935429057f1fadf0e5f62601c1"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/PHP-CS-Fixer/PHP-CS-Fixer/zipball/c12acc751f4039935429057f1fadf0e5f62601c1",
+                "reference": "c12acc751f4039935429057f1fadf0e5f62601c1",
+                "shasum": ""
+            },
+            "require": {
+                "clue/ndjson-react": "^1.3",
+                "composer/semver": "^3.4",
+                "composer/xdebug-handler": "^3.0.5",
+                "ergebnis/agent-detector": "^2.0.0",
+                "ext-filter": "*",
+                "ext-hash": "*",
+                "ext-json": "*",
+                "ext-tokenizer": "*",
+                "fidry/cpu-core-counter": "^1.3",
+                "php": "^7.4 || ^8.0",
+                "react/child-process": "^0.6.6",
+                "react/event-loop": "^1.5",
+                "react/socket": "^1.16",
+                "react/stream": "^1.4",
+                "sebastian/diff": "^4.0.6 || ^5.1.1 || ^6.0.2 || ^7.0 || ^8.0 || ^9.0",
+                "symfony/console": "^5.4.55 || ^6.4.50 || ^7.4.23 || ^8.1.11",
+                "symfony/event-dispatcher": "^5.4.45 || ^6.4.44 || ^7.4.17 || ^8.1.5",
+                "symfony/filesystem": "^5.4.56 || ^6.4.50 || ^7.4.23 || ^8.1.11",
+                "symfony/finder": "^5.4.45 || ^6.4.50 || ^7.4.23 || ^8.1.11",
+                "symfony/options-resolver": "^5.4.45 || ^6.4.49 || ^7.4.22 || ^8.1.10",
+                "symfony/polyfill-mbstring": "^1.43.3",
+                "symfony/polyfill-php80": "^1.43",
+                "symfony/polyfill-php81": "^1.38.1",
+                "symfony/polyfill-php84": "^1.43",
+                "symfony/process": "^5.4.54 || ^6.4.49 || ^7.4.22 || ^8.1.10",
+                "symfony/stopwatch": "^5.4.45 || ^6.4.24 || ^7.4.8 || ^8.1"
+            },
+            "type": "application",
+            "license": [
+                "MIT"
+            ]
+        },
+        {
+            "name": "phpstan/phpstan",
+            "version": "2.3.7",
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/phpstan/phpstan/zipball/90c91c2498849ab8cc4e873864bbf1cb2bf6ea12",
+                "reference": "90c91c2498849ab8cc4e873864bbf1cb2bf6ea12",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^7.4|^8.0"
+            },
+            "type": "library",
+            "license": [
+                "MIT"
+            ]
+        },
+        {
+            "name": "phpunit/phpunit",
+            "version": "11.5.58",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/sebastianbergmann/phpunit.git",
+                "reference": "c14b3145a2fcfa5dd9b25ee999ce2ba5933adf6f"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/sebastianbergmann/phpunit/zipball/c14b3145a2fcfa5dd9b25ee999ce2ba5933adf6f",
+                "reference": "c14b3145a2fcfa5dd9b25ee999ce2ba5933adf6f",
+                "shasum": ""
+            },
+            "require": {
+                "ext-dom": "*",
+                "ext-filter": "*",
+                "ext-json": "*",
+                "ext-libxml": "*",
+                "ext-mbstring": "*",
+                "ext-xmlwriter": "*",
+                "myclabs/deep-copy": "^1.14.0",
+                "phar-io/manifest": "^2.0.4",
+                "phar-io/version": "^3.2.1",
+                "php": ">=8.2",
+                "phpunit/php-code-coverage": "^11.0.12",
+                "phpunit/php-file-iterator": "^5.1.1",
+                "phpunit/php-invoker": "^5.0.1",
+                "phpunit/php-text-template": "^4.0.1",
+                "phpunit/php-timer": "^7.0.1",
+                "sebastian/cli-parser": "^3.0.2",
+                "sebastian/code-unit": "^3.0.3",
+                "sebastian/comparator": "^6.3.3",
+                "sebastian/diff": "^6.0.2",
+                "sebastian/environment": "^7.2.1",
+                "sebastian/exporter": "^6.3.2",
+                "sebastian/global-state": "^7.0.2",
+                "sebastian/object-enumerator": "^6.0.1",
+                "sebastian/recursion-context": "^6.0.3",
+                "sebastian/type": "^5.1.3",
+                "sebastian/version": "^5.0.2",
+                "staabm/side-effects-detector": "^1.0.5"
+            },
+            "type": "library",
+            "license": [
+                "BSD-3-Clause"
+            ]
+        },
+        {
+            "name": "rector/rector",
+            "version": "2.9.2",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/rectorphp/rector.git",
+                "reference": "8a06053cae42915224f9357566162ccb1076001a"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/rectorphp/rector/zipball/8a06053cae42915224f9357566162ccb1076001a",
+                "reference": "8a06053cae42915224f9357566162ccb1076001a",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^7.4|^8.0",
+                "phpstan/phpstan": "^2.3.5"
+            },
+            "type": "library",
+            "license": [
+                "MIT"
+            ]
+        }
+    ],
+    "aliases": [],
+    "minimum-stability": "RC",
+    "stability-flags": {
+        "acme-io/framework": 5,
+        "acme-io/wordpress": 5
+    },
+    "prefer-stable": true,
+    "prefer-lowest": false,
+    "platform": {
+        "php": "^8.3"
+    },
+    "platform-dev": {},
+    "plugin-api-version": "2.11.0"
+}

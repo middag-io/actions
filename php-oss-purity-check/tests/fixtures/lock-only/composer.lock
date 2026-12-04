@@ -1,0 +1,13 @@
+{
+    "packages": [
+        {
+            "name": "psr/log",
+            "version": "3.0.2"
+        },
+        {
+            "name": "acme-io/licensing",
+            "version": "1.0.0"
+        }
+    ],
+    "packages-dev": []
+}

@@ -1,0 +1,5 @@
+name: CI
+jobs:
+  build:
+    steps:
+      - run: acme-dev-tools check

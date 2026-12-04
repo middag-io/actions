@@ -99,6 +99,12 @@
       "versioning": "default",
       "prerelease": false
     },
+    "php-oss-purity-check": {
+      "component": "php-oss-purity-check",
+      "changelog-path": "CHANGELOG.md",
+      "versioning": "default",
+      "prerelease": false
+    },
     "php-version-family-check": {
       "component": "php-version-family-check",
       "changelog-path": "CHANGELOG.md",
