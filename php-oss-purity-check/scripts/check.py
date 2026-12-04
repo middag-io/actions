@@ -102,7 +102,7 @@ def compile_namespaces(items: Sequence[str]) -> tuple[re.Pattern[str], ...]:
 def build_denylist(packages: str, binaries: str, namespaces: str) -> Denylist:
     package_names, binary_names, namespace_names = split_list(packages), split_list(binaries), split_list(namespaces)
     if not (package_names or binary_names or namespace_names):
-        raise CheckError("forbidden-packages, forbidden-binaries and forbidden-namespaces are all empty; set at least one")
+        raise CheckError("forbidden-packages, forbidden-binaries and forbidden-namespaces are all empty; set at least one (the php-library-ci workflow skips this check only with purity: false)")
     return Denylist(
         compile_packages(package_names), compile_binaries(binary_names), compile_namespaces(namespace_names),
         package_names, binary_names, namespace_names,
