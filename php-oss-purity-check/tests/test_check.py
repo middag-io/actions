@@ -64,6 +64,30 @@ class FixtureTest(unittest.TestCase):
         self.assertIn("bin/build.sh:2: calls the forbidden binary acme-dev-tools", log)
         self.assertIn(".github/workflows/ci.yml:5: calls the forbidden binary acme-dev-tools", log)
 
+    def test_pass_caller_workflow_that_lists_the_binary_in_with(self):
+        status, log = run("workflow-with-input")
+        self.assertEqual(status, 0, log)
+        self.assertIn("0 violations", log)
+
+    def test_fail_workflow_run_single_line(self):
+        status, log = run("workflow-run-single")
+        self.assertEqual(status, 1)
+        self.assertIn(".github/workflows/ci.yml:6: calls the forbidden binary acme-dev-tools", log)
+
+    def test_fail_workflow_run_block_continuation_line(self):
+        status, log = run("workflow-run-block")
+        self.assertEqual(status, 1)
+        self.assertIn(".github/workflows/ci.yml:9: calls the forbidden binary acme-dev-tools", log)
+        self.assertEqual(log.count("calls the forbidden binary"), 1)
+
+    def test_pass_workflow_binary_only_in_comment_or_step_name(self):
+        status, log = run("workflow-comment-name")
+        self.assertEqual(status, 0, log)
+
+    def test_namespaces_and_packages_never_scan_workflows(self):
+        status, log = run("workflow-run-single", binaries="", packages="acme-dev-tools", namespaces="Acme\\Core")
+        self.assertEqual(status, 0, log)
+
     def test_pass_clean_fixture_with_the_boundary_named_in_prose(self):
         status, log = run("clean")
         self.assertEqual(status, 0)

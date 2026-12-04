@@ -1,0 +1,10 @@
+name: CI
+jobs:
+  build:
+    steps:
+      - name: Build
+        run: |
+          set -e
+          composer install
+          acme-dev-tools build
+      - run: echo done

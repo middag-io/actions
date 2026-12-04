@@ -12,7 +12,7 @@ The component has no denylist of its own. The caller sets every list in `with:`,
 2. Scans, and only these files (prose such as a README is never read):
    - `composer.json`: `require` and `require-dev` against `forbidden-packages`, and the commands of `scripts` against `forbidden-binaries`;
    - `composer.lock` (when present): `packages` and `packages-dev` against `forbidden-packages`, so a transitive dependency fails;
-   - every file under `bin/` and every `.github/workflows/*.yml` or `*.yaml` against `forbidden-binaries`;
+   - every file under `bin/` against `forbidden-binaries`, and in every `.github/workflows/*.yml` or `*.yaml` only the `run:` values (a one-line value, or a `|`/`>` block with its indented lines) against the same list. A `with:` input such as `forbidden-binaries: acme-dev-tools`, a step `name:` and a comment are not invocations and are never read, so a caller can declare the list in its own workflow. `forbidden-packages` and `forbidden-namespaces` never read workflows;
    - every `*.php` file under `source-directories` against `forbidden-namespaces`.
 3. Prints each hit as `file:line: reason` in the log, writes the same list to the job summary and fails when there is at least one hit.
 

@@ -12,8 +12,10 @@ What is scanned, and only that (prose such as a README is never read):
     the values of ``scripts`` against forbidden-binaries;
   * composer.lock: ``packages`` and ``packages-dev`` against
     forbidden-packages, so a transitive dependency fails;
-  * every file under ``bin/`` and every ``.github/workflows/*.yml`` against
-    forbidden-binaries;
+  * every file under ``bin/`` against forbidden-binaries, and in every
+    ``.github/workflows/*.yml`` only the ``run:`` values (one line or a block
+    scalar with its continuation), so a ``with:`` input, a step name or a
+    comment that merely names the binary is not an invocation;
   * every ``*.php`` file under the source directories against
     forbidden-namespaces.
 
@@ -216,6 +218,43 @@ def text_files(directory: Path, patterns: Sequence[str]) -> list[Path]:
     return sorted(found)
 
 
+RUN_KEY = re.compile(r"^(\s*(?:-\s+)*)run\s*:(?:\s+(.*))?$")
+
+
+def workflow_run_lines(lines: Sequence[str]) -> list[tuple[int, str]]:
+    """Returns (1-based line, text) of every ``run:`` value of a workflow.
+
+    A minimal indentation-based reader, not a YAML parser: a ``run:`` key opens
+    a value made of the rest of its line and of every following line that is
+    blank or indented deeper than the key (a ``|`` or ``>`` block scalar, or a
+    plain multi-line scalar). Shell comment lines inside the value and a plain
+    trailing `` # comment`` are dropped. Other keys (``with:``, ``name:``) and
+    YAML comments are never returned.
+    """
+    found: list[tuple[int, str]] = []
+    key_indent = None
+    for number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+        if key_indent is not None:
+            if not stripped or indent > key_indent:
+                if stripped and not stripped.startswith("#"):
+                    found.append((number, line))
+                continue
+            key_indent = None
+        match = RUN_KEY.match(line)
+        if not match:
+            continue
+        key_indent = len(match.group(1))  # column of the key, after any "- " marker
+        value = match.group(2) or ""
+        if re.match(r"^[|>][+-]?\d*\s*(#.*)?$", value):
+            continue
+        value = re.sub(r"\s#.*$", "", value)
+        if value.strip():
+            found.append((number, value))
+    return found
+
+
 def scan_lines(directory: Path, files: Sequence[Path], patterns: Sequence[re.Pattern[str]], reason: str) -> list[Hit]:
     hits = []
     for path in files:
@@ -224,7 +263,10 @@ def scan_lines(directory: Path, files: Sequence[Path], patterns: Sequence[re.Pat
         except (OSError, UnicodeDecodeError):
             continue  # a binary file holds no readable call
         relative = path.relative_to(directory).as_posix()
-        for number, text in enumerate(lines, start=1):
+        numbered = list(enumerate(lines, start=1))
+        if relative.startswith(".github/workflows/"):
+            numbered = workflow_run_lines(lines)
+        for number, text in numbered:
             for pattern in patterns:
                 match = pattern.search(text)
                 if match:
