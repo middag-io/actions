@@ -1,6 +1,6 @@
 # php-library-check
 
-Validates a PHP library (a Composer package) in a change: a dependency audit, the static checks and the tests, for one PHP version per call. Publishes nothing.
+Validates a PHP library (a Composer package) in a change: a dependency audit, the static checks and the tests, for one PHP version per call, and optionally the backward compatibility of its `@api` symbols. Publishes nothing.
 
 A composite action, `php-library-check/action.yml`: it checks one PHP version in a job of the caller, on a checkout the caller made. Several PHP versions are a job matrix of the caller: run the static checks in one job (`static-checks`), the audit and the tests in every job (see "Example").
 
@@ -12,7 +12,8 @@ A composite action, `php-library-check/action.yml`: it checks one PHP version in
 4. Audits the installed dependencies through [`php-composer-scan`](../php-composer-scan/README.md): an advisory whose severity is in `audit-blocking-severities` fails the job; lower severities and abandoned packages are warnings. There is no input to turn the audit off; an advisory that a project does not remediate goes to `config.audit.ignore` of its `composer.json`, with the reason.
 5. With `expect-majors`, reads the installed versions (`composer show --format=json`) and fails the job when a named package is missing or at another major (or, with `<major>.<minor>`, another minor) version, before any check runs.
 6. With `tool-cache-paths`, in the job of the static checks, builds the cache key from the installed dependencies and restores the caches of PHPStan, Rector and PHP-CS-Fixer with [`actions/cache`](https://github.com/actions/cache) (see "Tool caches").
-7. Runs the planned commands in `path`, in order; the first failure fails the job:
+7. With `bc-check`, compares the library with a baseline tag and reports the breaking changes of its `@api` symbols (see "Backward-compatibility check").
+8. Runs the planned commands in `path`, in order; the first failure fails the job:
    - static checks (when `static-checks` is true): `composer validate --no-check-publish --no-check-lock` (plus `--strict` with `composer-validate-strict`), `composer dump-autoload --optimize --strict-psr`, then the Composer scripts `lint-script`, `phpstan-script`, `cs-fixer-script`, `rector-script` and `composer-scripts`, each skipped when empty;
    - tests: the Composer script `test-script`, skipped when empty.
 
@@ -46,6 +47,9 @@ Nothing. The component publishes nothing and commits nothing. `composer install`
 | `tool-cache-paths` | empty | Cache directories or files of PHPStan, Rector and PHP-CS-Fixer, relative to `path`, separated by commas or new lines (for example `.cache`). Restored and saved in the job of the static checks only. Empty caches nothing (see "Tool caches"). |
 | `audit-blocking-severities` | `critical` | Severities that fail the dependency audit, separated by commas: any of `critical`, `high`, `medium`, `low`. |
 | `composer-auth` | empty | Composer credentials in the `COMPOSER_AUTH` JSON format, for private dependencies. |
+| `bc-check` | `false` | Compare the library with a baseline tag and report the breaking changes of `@api` symbols (see "Backward-compatibility check"). The checkout needs the git tags. |
+| `bc-baseline` | empty | Tag (or ref) to compare with. Empty reads the latest published tag of the library from the git tags. Needs `bc-check: true`. |
+| `bc-mode` | `auto` | `auto`, `report` or `block`. `auto` reports while the baseline is a pre-release and blocks once it is a stable release. Needs `bc-check: true` when not `auto`. |
 | `dry-run` | `false` | Validate and plan only. |
 
 An empty script input skips its step; a script named by an input but missing from `composer.json` fails the job.
@@ -60,6 +64,10 @@ An empty script input skips its step; a script named by an input but missing fro
 | `platform-command` | The command that removes `config.platform.php`, run or planned; empty unless `unset-platform-php` is `true`. |
 | `expect-majors` | JSON object of the expected version of each package of `expect-majors`: a number for a bare major (`8`), a string for major.minor (`"8.1"`); `{}` when empty. |
 | `tool-cache-paths` | JSON array of the tool cache paths, relative to the checkout, restored and saved or planned; `[]` without a tool cache. |
+| `bc-report` | Path of the markdown report of the `@api` BC check (also written to the job summary). Empty without `bc-check` and in a dry run. |
+| `bc-baseline` | The baseline tag that the BC check compared with. Empty without `bc-check` and in a dry run. |
+| `bc-mode` | `report` or `block`, the mode that the BC check ran in. Empty without `bc-check` and in a dry run. |
+| `bc-breaks` | Number of `@api` breaking changes found. Empty without `bc-check` and in a dry run. |
 
 ## Variables and secrets
 
@@ -183,6 +191,49 @@ jobs:
           dependency-versions: lowest
           unset-platform-php: "true"
 ```
+
+### Backward-compatibility check
+
+`bc-check: true` runs [`roave/backward-compatibility-check`](https://github.com/Roave/BackwardCompatibilityCheck) between a baseline tag and `HEAD`, and keeps only the breaks of public symbols that the library tagged `@api`.
+
+- **Checkout.** The check reads the git tags: check out with `fetch-depth: 0` (or fetch the tags). With no semantic version tag (`vX.Y.Z`, `vX.Y.Z-rc.N`) the job fails and says so. The library must be at the root of its repository (`path` is `.`).
+- **Baseline.** `bc-baseline` empty means the latest published tag of the library, read from the git tags at run time: no version is written in the component. Tags are sorted by semantic version, pre-releases included, so `v2.0.0-rc.7` is later than `v2.0.0-rc.6` and `v2.0.0` is later than both. While the library has only pre-release tags the baseline is the latest pre-release; as soon as a stable tag exists, the baseline is the latest stable tag. An explicit `bc-baseline` (a tag, or any ref of the checkout) overrides it.
+- **Mode.** `bc-mode: auto` derives the mode from the baseline. While the baseline is a pre-release, the check runs in report mode: it runs, writes the report and never fails the job because of a break. Once the baseline is a stable release (`2.0.0` or later), it blocks: any `@api` break fails the job. `bc-mode: report` or `block` forces a mode. A failure of the tool itself (the install, a missing tag, an unreadable baseline, roave exiting with an unexpected status) fails the job in both modes and prints an error, so report mode never hides an error as a success. There is no `continue-on-error` in the component.
+- **Only `@api`.** Roave reports every public change and already skips `@internal` symbols. The component then keeps only the lines about a class, interface, trait or enum whose docblock, in the baseline sources, has an `@api` tag. A change to an untagged class gives no line. A line that names no class is kept and marked `(class not identified)`, because it cannot be proven outside `@api`.
+- **Roave.** Installed with `composer require` in a temporary project under `RUNNER_TEMP`, never in the `vendor/` of the library, at a constraint (`~8.19.0`) that runs on PHP 8.3, 8.4 and 8.5. The step needs the PHP and Composer that the action sets up.
+- **Report.** The filtered markdown report is written to the job summary and to a file whose path is the `bc-report` output; `bc-baseline`, `bc-mode` and `bc-breaks` give the resolved tag, the mode and the number of breaks. A dry run only prints the plan.
+
+A library attaches the report to its Release PR in two ways. The run summary of the job is on the checks of the Release PR (the PR runs the library's CI workflow). A caller that also wants a comment posts the report from its own workflow, with `pull-requests: write` on that job; the component itself asks for `contents: read` only:
+
+```yaml
+jobs:
+  php-library-check-bc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write # Post the BC report as a comment on the pull request.
+    steps:
+      - uses: actions/checkout@<sha40> # vX.Y.Z
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: library
+        uses: <owner>/actions/php-library-check@php-library-check-v1
+        with:
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          bc-check: "true"
+      - if: ${{ always() && steps.library.outputs.bc-report != '' && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ steps.library.outputs.bc-report }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr comment "$PR_URL" --body-file "$REPORT"
+```
+
+Whether this job is part of a required aggregator is the caller's choice. In report mode it never fails on a break, so it can be required at any time; a caller that wants to keep it out of the aggregator until the baseline is a stable release leaves it out of that list.
 
 ### Tool caches
 

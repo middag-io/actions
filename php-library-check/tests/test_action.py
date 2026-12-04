@@ -27,6 +27,8 @@ RUN_STEP = "Run the library checks"
 CACHE_STEP = "Restore the caches of the static check tools"
 CACHE_KEY_STEP = "Build the tool cache key from the installed dependencies"
 PLAN_STEP = "Check the inputs and plan the checks"
+BC_PLAN_STEP = "Plan the backward-compatibility check"
+BC_STEP = "Check the backward compatibility of the @api symbols"
 SCAN_ACTION = os.path.join(os.path.dirname(COMPONENT), "php-composer-scan", "action.yml")
 STEP_RE = re.compile(r"^    - name: (.+)$")
 KEY_RE = re.compile(r"^      ([a-z-]+):\s*(.*)$")
@@ -175,6 +177,61 @@ class ActionWiringTest(unittest.TestCase):
         self.assertLess(names.index(AUDIT_STEP), names.index(CACHE_KEY_STEP))
         self.assertLess(names.index(CACHE_KEY_STEP), names.index(CACHE_STEP))
         self.assertLess(names.index(CACHE_STEP), names.index(RUN_STEP))
+
+    def test_bc_inputs_reach_only_the_two_bc_steps(self):
+        for name, step in self.steps.items():
+            values = " ".join([*step["env"].values(), *step["with"].values()])
+            with self.subTest(step=name):
+                if name in (BC_PLAN_STEP, BC_STEP):
+                    self.assertEqual(
+                        {key: step["env"][key] for key in ("BC_CHECK", "BC_BASELINE", "BC_MODE")},
+                        {
+                            "BC_CHECK": "${{ inputs.bc-check }}",
+                            "BC_BASELINE": "${{ inputs.bc-baseline }}",
+                            "BC_MODE": "${{ inputs.bc-mode }}",
+                        },
+                    )
+                else:
+                    for bc_input in ("inputs.bc-check", "inputs.bc-baseline", "inputs.bc-mode"):
+                        self.assertNotIn(bc_input, values)
+
+    def test_bc_runs_only_when_asked_and_not_in_a_dry_run(self):
+        step = self.steps[BC_STEP]
+        self.assertEqual(step["id"], "bc")
+        self.assertEqual(step["if"], "${{ inputs.dry-run != 'true' && inputs.bc-check == 'true' }}")
+        self.assertNotIn("if", self.steps[BC_PLAN_STEP])
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn('scripts/bc.py" run', text)
+        self.assertIn('scripts/bc.py" plan', text)
+
+    def test_bc_never_continues_on_error(self):
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("continue-on-error", text)
+        self.assertNotIn("|| true", text)
+
+    def test_bc_precedes_the_checks_and_installs_nothing_in_the_library(self):
+        names = list(self.steps)
+        self.assertLess(names.index(SETUP_STEP), names.index(BC_STEP))
+        self.assertLess(names.index(BC_STEP), names.index(RUN_STEP))
+        self.assertLess(names.index(BC_PLAN_STEP), names.index(SETUP_STEP))
+        with open(ACTION, encoding="utf-8") as handle:
+            self.assertIn('--work-dir="$RUNNER_TEMP/php-library-check-bc"', handle.read())
+
+    def test_bc_outputs_come_from_the_bc_step(self):
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        for output in ("bc-report", "bc-baseline", "bc-mode", "bc-breaks"):
+            with self.subTest(output=output):
+                self.assertIn(f"value: ${{{{ steps.bc.outputs.{output} }}}}", text)
+
+    def test_bc_inputs_have_safe_defaults(self):
+        self.assertTrue({"bc-check", "bc-baseline", "bc-mode"} <= set(action_inputs(ACTION)))
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertRegex(text, r'  bc-check:\n(?:    .*\n)*?    default: "false"')
+        self.assertRegex(text, r'  bc-mode:\n(?:    .*\n)*?    default: auto')
 
 
 if __name__ == "__main__":
