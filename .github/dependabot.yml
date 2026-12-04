@@ -21,6 +21,7 @@ updates:
       - /php-composer-scan
       - /php-composer-setup
       - /php-library-check
+      - /php-library-ci-check
       - /php-oss-purity-check
       - /php-version-family-check
       - /release-please

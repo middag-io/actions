@@ -105,6 +105,12 @@
       "versioning": "default",
       "prerelease": false
     },
+    "php-library-ci-check": {
+      "component": "php-library-ci-check",
+      "changelog-path": "CHANGELOG.md",
+      "versioning": "default",
+      "prerelease": false
+    },
     "php-oss-purity-check": {
       "component": "php-oss-purity-check",
       "changelog-path": "CHANGELOG.md",
