@@ -1,0 +1,11 @@
+{
+  "release-type": "simple",
+  "include-component-in-tag": true,
+  "include-v-in-tag": true,
+  "tag-separator": "-",
+  "packages": {
+    "alpha-check": {"component": "alpha-check"},
+    "beta-tool": {"component": "beta-tool", "include-v-in-tag": false, "tag-separator": "@"},
+    "gamma": {"component": "gamma", "include-component-in-tag": false}
+  }
+}
