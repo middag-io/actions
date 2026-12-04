@@ -6,8 +6,11 @@ Two subcommands, both called by action.yml:
         nothing else; a dry run stops here.
   run   scans the project and prints every hit as ``file:line: reason``.
 
-The only input is ``allowed-packages``: globs of the vendors and packages that
-may be a runtime dependency (``vendor/*``, ``vendor/package``). What is
+The main input is ``allowed-packages``: globs of the vendors and packages that
+may be a runtime dependency (``vendor/*``, ``vendor/package``). The optional
+``allowed-namespaces`` lists namespaces of a host API that is not a Composer
+package (a framework or CMS the library adapts); it never widens the
+composer.json and composer.lock checks. What is
 scanned, and only that (prose such as a README is never read):
 
   * composer.json: every ``require`` entry must match the allowlist; ``php``,
@@ -15,8 +18,9 @@ scanned, and only that (prose such as a README is never read):
     ``require-dev`` is not checked;
   * composer.lock: every runtime ``packages`` entry must match the allowlist,
     so a transitive dependency outside it fails (``packages-dev`` is not);
-  * every ``*.php`` file under the source directories: a ``use`` import or a
-    fully qualified name (with a leading backslash) must be in the library's
+  * every ``*.php`` file under the source directories, read as code only (inline
+    HTML, strings, heredoc and nowdoc and comments are skipped; attributes are
+    code): a ``use`` import or a fully qualified name (with a leading backslash) must be in the library's
     own namespaces (its composer.json ``autoload`` and ``autoload-dev``
     psr-4/psr-0), in a namespace PHP itself provides, or in a namespace of an
     allowed package, read from the ``autoload`` section of that package in
@@ -82,6 +86,15 @@ def build_allowlist(value: str) -> tuple[str, ...]:
         if not re.fullmatch(r"[a-z0-9_.*-]+/[a-z0-9_.*-]+", item):
             raise CheckError(f"input allowed-packages: {item!r} is not a package name or a glob such as vendor/* or vendor/package")
     return items
+
+
+def build_namespaces(value: str) -> tuple[str, ...]:
+    """Namespace prefixes of host APIs: names such as ``Host\\Api`` or globs such as ``host_*``."""
+    items = split_list(value)
+    for item in items:
+        if not re.fullmatch(r"\\?[A-Za-z_*][A-Za-z0-9_*]*(?:\\[A-Za-z_*][A-Za-z0-9_*]*)*\\?", item):
+            raise CheckError(f"input allowed-namespaces: {item!r} is not a namespace such as Host\\Api or a glob such as host_*")
+    return tuple(item.strip("\\").lower() for item in items)
 
 
 def allowed(allowlist: Sequence[str], name: str) -> bool:
@@ -197,8 +210,13 @@ def allowed_namespaces(directory: Path, allowlist: Sequence[str]) -> tuple[list[
     return prefixes, vendors
 
 
-def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str]) -> bool:
+def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str], host: Sequence[str] = ()) -> bool:
     lowered = name.lower().strip("\\")
+    # A host entry matches the name or any parent of it, so ``core*`` allows ``core\\output\\html_writer``.
+    segments = lowered.split("\\")
+    for count in range(1, len(segments) + 1):
+        if any(fnmatch.fnmatchcase("\\".join(segments[:count]), pattern) for pattern in host):
+            return True
     for prefix in prefixes:
         base = prefix.lower()
         if lowered == base or lowered.startswith(base + "\\"):
@@ -206,13 +224,83 @@ def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str]
     return lowered.split("\\")[0] in {vendor.replace("-", "").replace("_", "") for vendor in vendors}
 
 
-def blank_comments(text: str) -> str:
-    """Replaces comments with blanks that keep every new line, so line numbers survive."""
-    def keep_lines(match: re.Match[str]) -> str:
-        return re.sub(r"[^\n]", " ", match.group(0))
-    text = re.sub(r"/\*.*?\*/", keep_lines, text, flags=re.DOTALL)
-    text = re.sub(r"(?<!:)//[^\n]*", keep_lines, text)
-    return re.sub(r"#(?!\[)[^\n]*", keep_lines, text)
+def blank(chunk: str) -> str:
+    """Replaces every character but the new lines with a space, so line numbers survive."""
+    return re.sub(r"[^\n]", " ", chunk)
+
+
+PHP_OPEN = re.compile(r"<\?(?:php(?![A-Za-z0-9_])|=)", re.IGNORECASE)
+# The next thing that can hide a name in PHP code. ``#[`` is an attribute, which is code.
+PHP_TOKEN = re.compile(
+    r"'|\"|<<<[ \t]*(?:'(" + NAME + r")'|\"(" + NAME + r")\"|(" + NAME + r"))\r?\n|//|#(?!\[)|/\*|\?>"
+)
+SINGLE_QUOTE_STOP = re.compile(r"['\\]")
+DOUBLE_QUOTE_STOP = re.compile(r'["\\]')
+
+
+def string_end(text: str, start: int, stop: re.Pattern[str]) -> int:
+    """Index after the quote that closes the string opened just before start; the end of text when it never closes."""
+    position = start
+    while True:
+        match = stop.search(text, position)
+        if match is None:
+            return len(text)
+        if match.group() == "\\":
+            position = match.end() + 1  # skip the escaped character
+        else:
+            return match.end()
+
+
+def mask_php(text: str) -> str:
+    """Returns text with everything that is not PHP code blanked.
+
+    Blanked: inline HTML outside ``<?php ... ?>``, single- and double-quoted
+    strings, heredoc and nowdoc bodies (PHP 7.3 rules: the closing identifier
+    may be indented), and ``//``, ``#`` and ``/* */`` comments. ``#[`` opens an
+    attribute, which is code. New lines are kept, so line numbers survive. One
+    forward pass: an unterminated string, heredoc or comment runs to the end of
+    the file, so the cost is linear in the size of the file.
+    """
+    out: list[str] = []
+    position, size = 0, len(text)
+    while position < size:
+        opener = PHP_OPEN.search(text, position)
+        if opener is None:
+            out.append(blank(text[position:]))
+            break
+        out.append(blank(text[position:opener.start()]))
+        out.append(opener.group())
+        position = opener.end()
+        while position < size:
+            token = PHP_TOKEN.search(text, position)
+            if token is None:
+                out.append(text[position:])
+                position = size
+                break
+            out.append(text[position:token.start()])
+            kind = token.group()
+            if kind == "?>":
+                out.append(kind)
+                position = token.end()
+                break
+            if kind == "'":
+                end = string_end(text, token.end(), SINGLE_QUOTE_STOP)
+            elif kind == '"':
+                end = string_end(text, token.end(), DOUBLE_QUOTE_STOP)
+            elif kind == "//" or kind == "#":
+                newline, close = text.find("\n", token.end()), text.find("?>", token.end())
+                candidates = [index for index in (newline, close) if index != -1]
+                end = min(candidates) if candidates else size
+            elif kind == "/*":
+                close = text.find("*/", token.end())
+                end = size if close == -1 else close + 2
+            else:
+                label = token.group(1) or token.group(2) or token.group(3)
+                closing = re.compile(r"^[ \t]*" + re.escape(label) + r"(?![A-Za-z0-9_])", re.MULTILINE).search(text, token.end())
+                end = size if closing is None else closing.end()
+            out.append(blank(text[token.start():end]))
+            position = end
+    return "".join(out)
 
 
 USE_STATEMENT = re.compile(r"^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([^;(]+);", re.MULTILINE)
@@ -233,13 +321,13 @@ def imported_names(clause: str) -> list[str]:
     return names
 
 
-def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) -> tuple[list[Hit], int]:
+def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = ()) -> tuple[list[Hit], int]:
     prefixes, vendors = allowed_namespaces(directory, allowlist)
     files = sorted({path for source in sources for path in directory.glob(f"{source}/**/*.php") if path.is_file() and not path.is_symlink()})
     hits = []
     for path in files:
         try:
-            text = blank_comments(path.read_text(encoding="utf-8"))
+            text = mask_php(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             continue  # a binary file holds no readable name
         relative = path.relative_to(directory).as_posix()
@@ -254,16 +342,16 @@ def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) 
             for match in QUALIFIED_NAME.finditer(line):
                 found.setdefault((number, match.group(1).replace("\\\\", "\\")), "uses")
         for (number, name), verb in sorted(found.items()):
-            if not namespace_allowed(name, prefixes, vendors):
+            if not namespace_allowed(name, prefixes, vendors, host):
                 hits.append(Hit(relative, number, f"{verb} {name}, which is not in the allowlist (the library's own, PHP core or an allowed package)"))
     return hits, len(files)
 
 
-def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) -> tuple[list[Hit], int]:
+def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = ()) -> tuple[list[Hit], int]:
     """Returns the hits and the number of files read."""
     hits = scan_composer_json(directory, allowlist) + scan_composer_lock(directory, allowlist)
     scanned = 1 + (directory / "composer.lock").is_file()
-    php_hits, php_files = scan_php(directory, allowlist, sources)
+    php_hits, php_files = scan_php(directory, allowlist, sources, host)
     return hits + php_hits, scanned + php_files
 
 
@@ -287,24 +375,27 @@ def write_summary(summary_file: str, hits: Sequence[Hit], scanned: int) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...]]:
+def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     allowlist = build_allowlist(args.allowed_packages)
+    host = build_namespaces(args.allowed_namespaces)
     directory = resolve_directory(Path(args.workspace), args.path)
-    return directory, allowlist, resolve_sources(directory, args.source_directories)
+    return directory, allowlist, resolve_sources(directory, args.source_directories), host
 
 
 def run_plan(args: argparse.Namespace) -> int:
     dry_run = parse_bool("dry-run", args.dry_run)
-    directory, allowlist, sources = prepare(args)
+    directory, allowlist, sources, host = prepare(args)
     print(("would scan: " if dry_run else "plan: ") + str(directory))
     print("allowed packages: " + ", ".join(allowlist))
+    if host:
+        print("allowed namespaces: " + ", ".join(host))
     print("source directories: " + (", ".join(sources) or "none"))
     return 0
 
 
 def run_check(args: argparse.Namespace) -> int:
-    directory, allowlist, sources = prepare(args)
-    hits, scanned = scan(directory, allowlist, sources)
+    directory, allowlist, sources, host = prepare(args)
+    hits, scanned = scan(directory, allowlist, sources, host)
     for hit in hits:
         print(hit.render())
     write_summary(args.summary_file, hits, scanned)
@@ -332,6 +423,7 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--workspace", default=".")
         sub.add_argument("--path", default=".")
         sub.add_argument("--allowed-packages", default="")
+        sub.add_argument("--allowed-namespaces", default="")
         sub.add_argument("--source-directories", default="src, classes")
         sub.add_argument("--github-output", default="")
         if name == "plan":

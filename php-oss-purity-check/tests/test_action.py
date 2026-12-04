@@ -16,8 +16,8 @@ from pathlib import Path
 
 COMPONENT = Path(__file__).resolve().parent.parent
 TEXT = (COMPONENT / "action.yml").read_text(encoding="utf-8")
-INPUTS = ("path", "allowed-packages", "source-directories", "dry-run")
-ENV_NAMES = ("CHECK_PATH", "ALLOWED_PACKAGES", "SOURCE_DIRECTORIES")
+INPUTS = ("path", "allowed-packages", "allowed-namespaces", "source-directories", "dry-run")
+ENV_NAMES = ("CHECK_PATH", "ALLOWED_PACKAGES", "ALLOWED_NAMESPACES", "SOURCE_DIRECTORIES")
 
 
 def declared(section):

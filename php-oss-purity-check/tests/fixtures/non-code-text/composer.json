@@ -1,0 +1,11 @@
+{
+    "name": "acme/non-code-text",
+    "require": {
+        "psr/log": "^3.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Acme\\NonCodeText\\": "src/"
+        }
+    }
+}

@@ -10,6 +10,7 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -132,6 +133,91 @@ class InputTest(unittest.TestCase):
             self.assertEqual(check.main(argv), 1)
 
 
+class NonCodeTextTest(unittest.TestCase):
+    def test_namespace_looking_text_outside_code_is_not_a_name(self):
+        status, log = run("non-code-text")
+        self.assertEqual(status, 0, log)
+        self.assertIn("0 violations", log)
+
+    def test_regex_literal_with_hex_escapes_is_not_a_namespace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "composer.json").write_text('{"name": "acme/x"}')
+            Path(tmp, "src").mkdir()
+            Path(tmp, "src", "A.php").write_text("<?php\n$r = preg_match('/[\\x00-\\x20\\x7F]+/', $s);\n$d = \"/[\\x00-\\x20\\x7F]+/\";\n")
+            argv = ["run", "--workspace", tmp, "--allowed-packages", "psr/*"]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(check.main(argv), 0)
+
+    def test_real_names_outside_the_allowlist_still_fail(self):
+        status, log = run("real-names")
+        self.assertEqual(status, 1)
+        self.assertIn("src/Real.php:5: imports Acme\\Other\\Imported", log)
+        self.assertIn("src/Real.php:6: imports Acme\\OtherFn", log)
+        self.assertIn("src/Real.php:8: uses Acme\\Other\\Attr", log)
+        self.assertIn("src/Real.php:17: uses Acme\\Other\\Fqn", log)
+        self.assertEqual(log.count("not in the allowlist"), 4)  # the heredoc and the string are not hits
+
+    def test_each_kind_of_real_name_fails_alone(self):
+        for code in ("use Acme\\Other\\X;", "$a = \\Acme\\Other\\X::f();", "#[\\Acme\\Other\\Attr]\nclass A {}"):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "composer.json").write_text('{"name": "acme/x"}')
+                Path(tmp, "src").mkdir()
+                Path(tmp, "src", "A.php").write_text("<?php\n" + code + "\n")
+                argv = ["run", "--workspace", tmp, "--allowed-packages", "psr/*"]
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    self.assertEqual(check.main(argv), 1)
+                self.assertIn("src/A.php:2:", buffer.getvalue())
+
+    def test_unterminated_strings_heredocs_and_comments_scan_in_linear_time(self):
+        body = "x \\a \\\\ " * 300000
+        for opener in ("'", '"', "<<<EOT\n", "<<<'EOT'\n", "/*", "//", "<<<A\n" + "x\n" * 100000):
+            with self.subTest(opener=opener[:6]):
+                started = time.monotonic()
+                masked = check.mask_php("<?php " + opener + body)
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.assertNotIn("\\a", masked)
+
+
+class HostNamespaceTest(unittest.TestCase):
+    def test_host_classes_fail_without_allowed_namespaces(self):
+        status, log = run("host-api")
+        self.assertEqual(status, 1)
+        for name in ("Host\\Api\\Thing", "host_privacy\\local\\Provider", "Host\\Api\\helper", "Host\\Api\\Output\\Writer", "host_privacy\\Other"):
+            self.assertIn(name, log)
+
+    def test_allowed_namespaces_allow_a_name_and_everything_below_it(self):
+        status, log = run("host-api", "--allowed-namespaces", "Host\\Api, host_*")
+        self.assertEqual(status, 1)
+        self.assertEqual(log.count("not in the allowlist"), 1, log)
+        self.assertIn("src/Adapter.php:13: uses Acme\\Elsewhere\\X", log)  # only the listed host APIs are allowed
+
+    def test_allowed_namespaces_do_not_allow_a_longer_name(self):
+        status, log = run("host-api", "--allowed-namespaces", "Host")
+        self.assertEqual(status, 1)
+        self.assertIn("host_privacy", log)
+        self.assertNotIn("imports Host\\Api", log)
+
+    def test_allowed_namespaces_never_widen_the_composer_checks(self):
+        status, log = run("lock-only", "--allowed-namespaces", "Acme*")
+        self.assertEqual(status, 1)
+        self.assertIn("packages locks acme-io/licensing", log)
+
+    def test_invalid_namespaces_are_refused(self):
+        for value in ("Host/Api", "Host\\\\Api", "1Host"):
+            with self.subTest(value=value):
+                status, log = run("clean", "--allowed-namespaces", value)
+                self.assertEqual(status, 1)
+                self.assertIn("allowed-namespaces", log)
+
+    def test_the_plan_prints_the_allowed_namespaces(self):
+        argv = ["plan", "--workspace", str(FIXTURES / "clean"), "--allowed-packages", ALLOWED, "--allowed-namespaces", "Host\\Api", "--dry-run", "true"]
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            self.assertEqual(check.main(argv), 0)
+        self.assertIn("allowed namespaces: host\\api", buffer.getvalue())
+
+
 class MatchTest(unittest.TestCase):
     def test_namespace_matches_a_prefix_as_itself_or_a_parent_but_not_a_longer_name(self):
         for name in ("Psr\\Log", "Psr\\Log\\LoggerInterface", "psr\\log\\x"):
@@ -147,12 +233,27 @@ class MatchTest(unittest.TestCase):
         self.assertEqual(check.imported_names("A\\B as C, D\\E"), ["A\\B", "D\\E"])
         self.assertEqual(check.imported_names("DateTime"), [])
 
-    def test_comments_are_blanked_and_lines_are_kept(self):
-        text = "a // x\n/* y\nz */ b\n# c\n#[Attr]\n"
-        blanked = check.blank_comments(text)
-        self.assertEqual(blanked.count("\n"), text.count("\n"))
-        self.assertNotIn("x", blanked)
-        self.assertIn("#[Attr]", blanked)
+    def test_non_code_is_blanked_and_lines_are_kept(self):
+        text = "html\n<?php a // x\n/* y\nz */ b\n# c\n#[Attr]\n'q\\'r' \"d\" <<<E\nh\nE;\n?>\ntail"
+        masked = check.mask_php(text)
+        self.assertEqual(masked.count("\n"), text.count("\n"))
+        for hidden in ("html", "x", "y", "z", "c", "q", "r", "d", "h", "tail"):
+            self.assertNotIn(hidden, masked.replace("<?php", "").replace("Attr", ""), hidden)
+        self.assertIn("#[Attr]", masked)
+        self.assertIn("a", masked)
+        self.assertIn("b", masked)
+
+    def test_a_line_comment_ends_at_the_closing_tag(self):
+        masked = check.mask_php("<?php // x ?>html<?php code")
+        self.assertIn("code", masked)
+        self.assertNotIn("html", masked)
+        self.assertNotIn("x", masked.replace("<?php", ""))
+
+    def test_a_heredoc_closes_at_an_indented_identifier_only(self):
+        text = "<?php $a = <<<EOT\n  EOTX \\A\\B\n  EOT . \\C\\D;\n"
+        masked = check.mask_php(text)
+        self.assertNotIn("A", masked.replace("<?php", ""))
+        self.assertIn("\\C\\D", masked)
 
 
 class OutputTest(unittest.TestCase):
