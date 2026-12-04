@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/middag-io/actions/compare/php-version-family-check-v1.3.0...php-version-family-check-v1.4.0) (2026-12-03)
+
+
+### Features
+
+* **php-version-family-check:** a per-lib MINOR window accepts Release-As X.Y.0 of its own minor ([19a3f75](https://github.com/middag-io/actions/commit/19a3f7551828d904bb4b6dab1321396e481a6d5b))
+
 ## [1.3.0](https://github.com/middag-io/actions/compare/php-version-family-check-v1.2.0...php-version-family-check-v1.3.0) (2026-11-23)
 
 
