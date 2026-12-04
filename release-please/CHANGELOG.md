@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.0](https://github.com/middag-io/actions/compare/release-please-v1.4.0...release-please-v1.5.0) (2026-12-04)
+
+
+### Features
+
+* family gates for PHP libraries (BC report, OSS purity, release-tag guards, library CI workflow) ([7f1ae38](https://github.com/middag-io/actions/commit/7f1ae3867a9ddbb1728d52b51fc03e82a5dfb89f))
+* **release-please:** fail early when a pending release is blocked by a workflow change ([abddafe](https://github.com/middag-io/actions/commit/abddafefa4169922c883e9673071b3b5ad713902))
+
+
+### Bug Fixes
+
+* **release-please:** list pending release pull requests through the pulls API ([377d04a](https://github.com/middag-io/actions/commit/377d04a36771311693d45a29dd6abc1c6a8f6eee))
+
 ## [1.4.0](https://github.com/middag-io/actions/compare/release-please-v1.3.0...release-please-v1.4.0) (2026-11-25)
 
 
