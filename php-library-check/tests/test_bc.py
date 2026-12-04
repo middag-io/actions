@@ -108,9 +108,14 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(bc.pick_baseline(tags), "v2.0.0")
         self.assertEqual(bc.derive_mode(bc.pick_baseline(tags), "auto"), "block")
 
-    def test_a_release_candidate_of_the_next_minor_outranks_the_release(self):
+    def test_after_a_release_a_later_release_candidate_keeps_the_release_as_baseline(self):
         tags = ["v2.0.0", "v2.1.0-rc.1"]
-        self.assertEqual(bc.pick_baseline(tags), "v2.1.0-rc.1")
+        self.assertEqual(bc.pick_baseline(tags), "v2.0.0")
+        self.assertEqual(bc.derive_mode(bc.pick_baseline(tags), "auto"), "block")
+
+    def test_a_new_major_in_development_compares_with_its_pre_release(self):
+        tags = ["v2.3.0", "v3.0.0-rc.1"]
+        self.assertEqual(bc.pick_baseline(tags), "v3.0.0-rc.1")
         self.assertEqual(bc.derive_mode(bc.pick_baseline(tags), "auto"), "report")
 
     def test_latest_patch_of_the_highest_release(self):

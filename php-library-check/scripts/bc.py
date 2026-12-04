@@ -132,7 +132,14 @@ def is_prerelease(tag: str) -> bool:
 
 
 def pick_baseline(tags: Sequence[str]) -> str:
-    """The highest tag by semantic version precedence (a pre-release sorts below its release)."""
+    """The baseline tag.
+
+    When the highest MAJOR has a stable release, the highest stable tag of that
+    MAJOR: a later pre-release does not move the baseline away from the release
+    that carries the support promise. Otherwise, the highest tag by semantic
+    version precedence (a pre-release sorts below its release), so a MAJOR still
+    under development compares with its latest pre-release.
+    """
     versions = [(parse_semver(tag), tag) for tag in tags]
     versions = [(key, tag) for key, tag in versions if key is not None]
     if not versions:
@@ -140,7 +147,9 @@ def pick_baseline(tags: Sequence[str]) -> str:
             "no semantic version tag (vX.Y.Z or vX.Y.Z-rc.N) found: check out with fetch-depth: 0 "
             "(or fetch the tags), or set bc-baseline"
         )
-    return max(versions)[1]
+    top_major = max(versions)[0][0]
+    stable = [(key, tag) for key, tag in versions if key[0] == top_major and not is_prerelease(tag)]
+    return max(stable or versions)[1]
 
 
 def derive_mode(baseline: str, requested: str) -> str:
