@@ -91,6 +91,15 @@ class InputTest(unittest.TestCase):
         self.assertIn("acme-io/licensing", log)
         self.assertEqual(run("lock-only", packages="acme-io/lic", binaries="", namespaces="")[0], 0)
 
+    def test_grouped_package_regex_catches_every_fixture_that_fails(self):
+        grouped = "acme-io/(core|licensing|dev-tools)"
+        for fixture in ("require-dev", "lock-only"):
+            with self.subTest(fixture=fixture):
+                self.assertEqual(run(fixture, packages=grouped, binaries="", namespaces="")[0], 1)
+        for fixture in ("clean", "wp-boilerplate"):
+            with self.subTest(fixture=fixture):
+                self.assertEqual(run(fixture, packages=grouped, binaries="", namespaces="")[0], 0)
+
     def test_invalid_inputs_are_refused(self):
         for options, message in (
             ({"packages": "acme-io/(core"}, "forbidden-packages"),
