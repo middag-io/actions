@@ -3,10 +3,6 @@
 ## 1.0.0 (2026-12-04)
 
 
-### ⚠ BREAKING CHANGES
-
-* **php-oss-purity-check:** allowlist check with allowed-packages replaces the forbidden-* lists
-
 ### Features
 
 * family gates for PHP libraries (BC report, OSS purity, release-tag guards, library CI workflow) ([7f1ae38](https://github.com/middag-io/actions/commit/7f1ae3867a9ddbb1728d52b51fc03e82a5dfb89f))
