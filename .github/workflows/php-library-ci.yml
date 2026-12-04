@@ -8,10 +8,13 @@
 # php-library-check/README.md ("Reusable workflow php-library-ci") for the
 # inputs, the two-level matrix and a caller example.
 #
-# Required check: ci-required. It needs plan, checks, lowest, highest, purity
-# and release-tag-pending, and never bc-report (a report, not a gate). A job
-# that an input disables is skipped and accepted; any other skipped, failed
-# or cancelled job fails ci-required.
+# Required check: ci-required. It needs plan, changes, checks, lowest, highest,
+# purity and release-tag-pending, and never bc-report (a report, not a gate).
+# A job that an input disables is skipped and accepted: lowest, highest and
+# purity by their inputs, and checks, lowest and highest on a docs-only pull
+# request (the changes job said so). Any other skipped, failed or cancelled
+# job fails ci-required. The purity job runs by default and fails when no
+# forbidden list is set; only purity: false skips it.
 #
 # The composer-auth secret comes from one explicit line in the caller; it is
 # never inherited. Reference the workflow by full commit SHA with a version
@@ -86,8 +89,18 @@ on:
         type: string
         required: false
         default: ""
+      purity:
+        description: Run the purity job. It runs by default and fails when the three forbidden lists are empty; set false to opt out of the purity check on purpose.
+        type: boolean
+        required: false
+        default: true
+      docs-only-paths:
+        description: Glob patterns of documentation files, separated by commas or new lines, such as "docs/**" and "**/*.md". A pull request that changes only matching files skips checks, lowest and highest, and ci-required still passes. Empty means every pull request runs everything.
+        type: string
+        required: false
+        default: ""
       forbidden-packages:
-        description: Composer package names or regular expressions that the package must not depend on. The purity job runs when this or another forbidden list is not empty.
+        description: Composer package names or regular expressions that the package must not depend on. With purity true, at least one of the three forbidden lists must be set.
         type: string
         required: false
         default: ""
@@ -193,11 +206,42 @@ jobs:
           php-versions-highest: ${{ inputs.php-versions-highest }}
           static-checks-php: ${{ inputs.static-checks-php }}
 
+  # Tells a docs-only pull request (docs-only-paths): the heavy jobs skip it
+  # and ci-required accepts their skip only on this answer. It reads the git
+  # history only on a pull request with docs-only-paths set.
+  changes:
+    name: changes
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs-only: ${{ steps.changes.outputs.docs-only }}
+    steps:
+      - name: Check out the library with its history
+        if: ${{ github.event_name == 'pull_request' && inputs.docs-only-paths != '' && !inputs.dry-run }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tell whether only documentation changed
+        id: changes
+        uses: $/php-library-ci-check
+        with:
+          mode: changes
+          docs-only-paths: ${{ inputs.docs-only-paths }}
+          event-name: ${{ github.event_name }}
+          base-ref: ${{ github.base_ref }}
+          dry-run: ${{ inputs.dry-run }}
+
   # The locked or resolved dependencies on each PHP version of the matrix.
-  # Only static-checks-php runs the static checks.
+  # Only static-checks-php runs the static checks. Skipped on a docs-only
+  # pull request.
   checks:
     name: checks (PHP ${{ matrix.php }})
-    needs: plan
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    needs: [plan, changes]
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -235,8 +279,8 @@ jobs:
   # PHP version of the matrix: proves that the declared lower bounds work.
   lowest:
     name: lowest dependencies
-    if: ${{ inputs.lowest }}
-    needs: plan
+    if: ${{ inputs.lowest && needs.changes.outputs.docs-only != 'true' }}
+    needs: [plan, changes]
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -267,8 +311,8 @@ jobs:
   # constrains the resolution; expect-majors proves what Composer resolved.
   highest:
     name: highest dependencies (PHP ${{ matrix.php }})
-    if: ${{ inputs.full-matrix }}
-    needs: plan
+    if: ${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}
+    needs: [plan, changes]
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -300,10 +344,12 @@ jobs:
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
-  # Runs when any forbidden list is not empty. Needs no PHP and no Composer.
+  # Runs by default and fails when the three forbidden lists are empty, so a
+  # library cannot lose the check by leaving the lists out; purity: false is
+  # the explicit opt-out. Needs no PHP and no Composer.
   purity:
     name: purity
-    if: ${{ inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != '' }}
+    if: ${{ inputs.purity }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     permissions:
@@ -386,18 +432,19 @@ jobs:
         uses: $/github-release-tag-pending-check
         with:
           base-ref: ${{ github.base_ref }}
-          head-ref: ${{ github.head_ref }}
           manifest-file: ${{ inputs.release-manifest-file }}
           config-file: ${{ inputs.release-config-file }}
           dry-run: ${{ inputs.dry-run }}
 
   # The required check of the caller. A skipped job passes only when an input
-  # disabled it; bc-report is not listed on purpose.
+  # disabled it, or when it is a heavy job and the changes job said docs-only;
+  # bc-report is not listed on purpose.
   ci-required:
     name: ci-required
     if: ${{ always() }}
     needs:
       - plan
+      - changes
       - checks
       - lowest
       - highest
@@ -414,8 +461,9 @@ jobs:
           mode: gate
           jobs: |
             plan:${{ needs.plan.result }}:true
-            checks:${{ needs.checks.result }}:true
-            lowest:${{ needs.lowest.result }}:${{ inputs.lowest }}
-            highest:${{ needs.highest.result }}:${{ inputs.full-matrix }}
-            purity:${{ needs.purity.result }}:${{ inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != '' }}
+            changes:${{ needs.changes.result }}:true
+            checks:${{ needs.checks.result }}:${{ needs.changes.outputs.docs-only != 'true' }}
+            lowest:${{ needs.lowest.result }}:${{ inputs.lowest && needs.changes.outputs.docs-only != 'true' }}
+            highest:${{ needs.highest.result }}:${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}
+            purity:${{ needs.purity.result }}:${{ inputs.purity }}
             release-tag-pending:${{ needs.release-tag-pending.result }}:${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}

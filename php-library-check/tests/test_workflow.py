@@ -24,7 +24,7 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "php-library-ci.yml")
 COMPOSED = {"php-library-check", "php-oss-purity-check", "github-release-tag-pending-check", "php-library-ci-check"}
 # Pure decision steps: they run in a dry run too, so they take no dry-run input.
 PURE = {"php-library-ci-check"}
-REQUIRED_JOBS = {"plan", "checks", "lowest", "highest", "purity", "release-tag-pending"}
+REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "release-tag-pending"}
 
 
 def read(path):
@@ -130,7 +130,7 @@ class PhpLibraryCiTest(unittest.TestCase):
                 self.assertLessEqual(set(keys), action_inputs(component), job)
                 if component not in PURE:
                     self.assertIn("dry-run", keys, job)
-        self.assertEqual(count, 8)
+        self.assertEqual(count, 9)
 
     def test_the_inputs_of_the_workflow_reach_a_job(self):
         text = "\n".join(self.lines)
@@ -159,10 +159,10 @@ class PhpLibraryCiTest(unittest.TestCase):
             self.assertEqual(body[index + 1], "      contents: read", job)
             self.assertFalse(body[index + 2].startswith("      "), job)
 
-    def test_every_checkout_drops_its_credentials_and_two_read_the_history(self):
+    def test_every_checkout_drops_its_credentials_and_three_read_the_history(self):
         text = "\n".join(self.lines)
         self.assertEqual(text.count("uses: actions/checkout@"), text.count("persist-credentials: false"))
-        for job in ("bc-report", "release-tag-pending"):
+        for job in ("bc-report", "release-tag-pending", "changes"):
             self.assertIn("          fetch-depth: 0", self.jobs[job], job)
         for job in ("checks", "lowest", "highest", "purity"):
             self.assertNotIn("          fetch-depth: 0", self.jobs[job], job)
@@ -192,13 +192,51 @@ class PhpLibraryCiTest(unittest.TestCase):
             self.jobs["release-tag-pending"],
         )
 
-    def test_the_purity_job_runs_when_any_forbidden_list_is_not_empty(self):
-        condition = "inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != ''"
-        self.assertIn("    if: ${{ " + condition + " }}", self.jobs["purity"])
+    def input_block(self, name):
+        start = self.lines.index(f"      {name}:")
+        block = []
+        for line in self.lines[start + 1:]:
+            if re.match(r"^      [a-z-]+:$", line) or not line.startswith("        "):
+                break
+            block.append(line.strip())
+        return block
+
+    def test_the_purity_job_runs_by_default_and_only_an_explicit_opt_out_skips_it(self):
+        self.assertIn("    if: ${{ inputs.purity }}", self.jobs["purity"])
+        block = self.input_block("purity")
+        self.assertIn("type: boolean", block)
+        self.assertIn("default: true", block)
+        # no condition on the forbidden lists: empty lists must fail inside the action, never skip the job
+        conditions = [line for line in self.jobs["purity"] if line.startswith("    if:")]
+        self.assertEqual(conditions, ["    if: ${{ inputs.purity }}"])
+
+    def test_the_heavy_jobs_skip_a_docs_only_pull_request(self):
+        for job in ("checks", "lowest", "highest"):
+            body = "\n".join(self.jobs[job])
+            self.assertIn("    needs: [plan, changes]", body, job)
+            self.assertIn("needs.changes.outputs.docs-only != 'true'", re.search(r"^    if: .*$", body, re.M).group(0), job)
+        for job in ("purity", "release-tag-pending", "bc-report"):
+            self.assertNotIn("docs-only", "\n".join(self.jobs[job]), job)
+
+    def test_the_changes_job_reads_the_history_only_when_it_has_something_to_diff(self):
+        body = "\n".join(self.jobs["changes"])
+        self.assertIn(
+            "        if: ${{ github.event_name == 'pull_request' && inputs.docs-only-paths != '' && !inputs.dry-run }}", body)
+        self.assertIn("mode: changes", body)
+        self.assertIn("docs-only-paths: ${{ inputs.docs-only-paths }}", body)
+        self.assertIn("docs-only: ${{ steps.changes.outputs.docs-only }}", body)
+        block = self.input_block("docs-only-paths")
+        self.assertIn('default: ""', block)
+
+    def test_ci_required_accepts_a_skip_of_the_heavy_jobs_only_on_docs_only(self):
+        body = "\n".join(self.jobs["ci-required"])
+        self.assertIn("changes:${{ needs.changes.result }}:true", body)
+        self.assertIn("checks:${{ needs.checks.result }}:${{ needs.changes.outputs.docs-only != 'true' }}", body)
+        self.assertIn("purity:${{ needs.purity.result }}:${{ inputs.purity }}", body)
 
     def test_the_full_matrix_adds_the_highest_job_only(self):
-        self.assertIn("    if: ${{ inputs.full-matrix }}", self.jobs["highest"])
-        self.assertIn("    if: ${{ inputs.lowest }}", self.jobs["lowest"])
+        self.assertIn("    if: ${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}", self.jobs["highest"])
+        self.assertIn("    if: ${{ inputs.lowest && needs.changes.outputs.docs-only != 'true' }}", self.jobs["lowest"])
         self.assertIn("          dependency-versions: highest", self.jobs["highest"])
         self.assertIn("          dependency-versions: lowest", self.jobs["lowest"])
 
@@ -211,8 +249,8 @@ class PhpLibraryCiTest(unittest.TestCase):
         gate = dict(re.findall(r"^            ([a-z-]+):\$\{\{ needs\.[a-z-]+\.result \}\}:(.*)$", body, re.M))
         self.assertEqual(set(gate), REQUIRED_JOBS)
         self.assertEqual(gate["plan"], "true")
-        self.assertEqual(gate["checks"], "true")
-        for job in ("lowest", "highest", "purity", "release-tag-pending"):
+        self.assertEqual(gate["changes"], "true")
+        for job in ("checks", "lowest", "highest", "purity", "release-tag-pending"):
             condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", "\n".join(self.jobs[job]), re.M).group(1)
             self.assertEqual(gate[job], "${{ " + condition + " }}", job)
 

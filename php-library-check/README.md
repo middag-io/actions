@@ -50,8 +50,8 @@ Nothing. The component publishes nothing and commits nothing. `composer install`
 | `audit-blocking-severities` | `critical` | Severities that fail the dependency audit, separated by commas: any of `critical`, `high`, `medium`, `low`. |
 | `composer-auth` | empty | Composer credentials in the `COMPOSER_AUTH` JSON format, for private dependencies. |
 | `bc-check` | `false` | Compare the library with a baseline tag and report the breaking changes of `@api` symbols (see "Backward-compatibility check"). The checkout needs the git tags. |
-| `bc-baseline` | empty | Tag (or ref) to compare with. Empty reads the latest published tag of the library from the git tags. Needs `bc-check: true`. |
-| `bc-mode` | `auto` | `auto`, `report` or `block`. `auto` reports while the baseline is a pre-release and blocks once it is a stable release. Needs `bc-check: true` when not `auto`. |
+| `bc-baseline` | empty | Tag (or ref) to compare with. Empty reads the highest tag of the library by semantic version precedence from the git tags. Needs `bc-check: true`. |
+| `bc-mode` | `auto` | `auto`, `report` or `block`. `auto` reports while the baseline tag is a pre-release and blocks while it is a stable release. Needs `bc-check: true` when not `auto`. |
 | `dry-run` | `false` | Validate and plan only. |
 
 An empty script input skips its step; a script named by an input but missing from `composer.json` fails the job.
@@ -199,8 +199,8 @@ jobs:
 `bc-check: true` runs [`roave/backward-compatibility-check`](https://github.com/Roave/BackwardCompatibilityCheck) between a baseline tag and `HEAD`, and keeps only the breaks of public symbols that the library tagged `@api`.
 
 - **Checkout.** The check reads the git tags: check out with `fetch-depth: 0` (or fetch the tags). With no semantic version tag (`vX.Y.Z`, `vX.Y.Z-rc.N`) the job fails and says so. The library must be at the root of its repository (`path` is `.`).
-- **Baseline.** `bc-baseline` empty means the latest published tag of the library, read from the git tags at run time: no version is written in the component. Tags are sorted by semantic version, pre-releases included, so `v2.0.0-rc.7` is later than `v2.0.0-rc.6` and `v2.0.0` is later than both. While the library has only pre-release tags the baseline is the latest pre-release; as soon as a stable tag exists, the baseline is the latest stable tag. An explicit `bc-baseline` (a tag, or any ref of the checkout) overrides it.
-- **Mode.** `bc-mode: auto` derives the mode from the baseline. While the baseline is a pre-release, the check runs in report mode: it runs, writes the report and never fails the job because of a break. Once the baseline is a stable release (`2.0.0` or later), it blocks: any `@api` break fails the job. `bc-mode: report` or `block` forces a mode. A failure of the tool itself (the install, a missing tag, an unreadable baseline, roave exiting with an unexpected status) fails the job in both modes and prints an error, so report mode never hides an error as a success. There is no `continue-on-error` in the component.
+- **Baseline.** `bc-baseline` empty means the latest published tag of the library, read from the git tags at run time: no version is written in the component. The baseline is the **highest tag by semantic version precedence**, a pre-release sorting below its release: `v2.0.0-rc.7` is later than `v2.0.0-rc.6`, and `v2.0.0` is later than both. A pre-release of a higher version outranks an older stable tag, so a library with `v1.15.0` and `v2.0.0-rc.6` compares with `v2.0.0-rc.6` (the next major under development), not with `v1.15.0`; with `v2.0.0` and `v2.1.0-rc.1` the baseline is `v2.1.0-rc.1`. The mode follows that tag (see "Mode"). An explicit `bc-baseline` (a tag, or any ref of the checkout) overrides it.
+- **Mode.** `bc-mode: auto` derives the mode from the baseline. While the baseline tag is a pre-release (`v2.0.0-rc.6`, or `v2.1.0-rc.1` after `v2.0.0`), the check runs in report mode: it runs, writes the report and never fails the job because of a break. While the baseline tag is a stable release (`v2.0.0`, with no later pre-release), it blocks: any `@api` break fails the job. `bc-mode: report` or `block` forces a mode. A failure of the tool itself (the install, a missing tag, an unreadable baseline, roave exiting with an unexpected status) fails the job in both modes and prints an error, so report mode never hides an error as a success. There is no `continue-on-error` in the component.
 - **Only `@api`.** Roave reports every public change and already skips `@internal` symbols. The component then keeps only the lines about a class, interface, trait or enum whose docblock, in the baseline sources, has an `@api` tag. A change to an untagged class gives no line. A line that names no class is kept and marked `(class not identified)`, because it cannot be proven outside `@api`.
 - **Roave.** Installed with `composer require` in a temporary project under `RUNNER_TEMP`, never in the `vendor/` of the library, at a constraint (`~8.19.0`) that runs on PHP 8.3, 8.4 and 8.5. The step needs the PHP and Composer that the action sets up.
 - **Report.** The filtered markdown report is written to the job summary and to a file whose path is the `bc-report` output; `bc-baseline`, `bc-mode` and `bc-breaks` give the resolved tag, the mode and the number of breaks. A dry run only prints the plan.
@@ -235,7 +235,7 @@ jobs:
         run: gh pr comment "$PR_URL" --body-file "$REPORT"
 ```
 
-Whether this job is part of a required aggregator is the caller's choice. In report mode it never fails on a break, so it can be required at any time; a caller that wants to keep it out of the aggregator until the baseline is a stable release leaves it out of that list.
+Whether this job is part of a required aggregator is the caller's choice. In report mode it never fails on a break, so it can be required at any time; a caller that wants to keep it out of the aggregator until the baseline tag is a stable release leaves it out of that list.
 
 ### Tool caches
 
@@ -284,15 +284,16 @@ The workflow has no folder of its own: it is versioned and released with `php-li
 | Job | Runs | What it does |
 | --- | --- | --- |
 | `plan` | always | `php-library-ci-check` in `plan` mode: checks the JSON lists of PHP versions and that `static-checks-php` is in the matrix; prints the lists the matrix jobs read. |
-| `checks` | always | One job per PHP version: install, audit, `expect-majors`, tests; the static checks only on `static-checks-php`. |
-| `lowest` | `lowest: true` | The lowest dependency versions, on the lowest PHP version of the matrix; tests only. |
-| `highest` | `full-matrix: true` | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset and `expect-majors` checked; tests only. |
-| `purity` | any forbidden list not empty | `php-oss-purity-check`. Skipped when `forbidden-packages`, `forbidden-binaries` and `forbidden-namespaces` are all empty. |
+| `checks` | not a docs-only pull request | One job per PHP version: install, audit, `expect-majors`, tests; the static checks only on `static-checks-php`. |
+| `lowest` | `lowest: true`, not a docs-only pull request | The lowest dependency versions, on the lowest PHP version of the matrix; tests only. |
+| `highest` | `full-matrix: true`, not a docs-only pull request | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset and `expect-majors` checked; tests only. |
+| `changes` | always | `php-library-ci-check` in `changes` mode: `docs-only` is `true` on a pull request that changes only files that match `docs-only-paths`. Reads the git history only when `docs-only-paths` is set on a pull request. |
+| `purity` | `purity: true` (default) | `php-oss-purity-check`. With all three forbidden lists empty it fails and says so; only `purity: false` skips it. |
 | `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. A report, not a gate. |
 | `release-tag-pending` | `release-tag-guard: true` on a `pull_request` | Fails a pull request that changes a workflow file while a release is pending. |
 | `ci-required` | always | The aggregator (`php-library-ci-check` in `gate` mode): the required check of the caller. |
 
-`ci-required` needs `plan`, `checks`, `lowest`, `highest`, `purity` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it; a job that an input disables (`lowest: false`, no `full-matrix`, no forbidden list, `release-tag-guard: false` or a push) is accepted as skipped. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
+`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix`, `purity: false`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest` and `highest` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: empty forbidden lists do not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
 
 ### The two-level matrix
 
@@ -320,10 +321,12 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `test-script` | `test` | Composer script that runs the tests, in every job. |
 | `expect-majors` | empty | Installed packages and their version, checked in `checks` and `highest` (not in `lowest`: its lower bounds resolve older majors on purpose). |
 | `tool-cache-paths` | empty | Cache paths of the static check tools (see "Tool caches"). |
-| `forbidden-packages`, `forbidden-binaries`, `forbidden-namespaces` | empty | The denylists of `php-oss-purity-check`. `purity` runs when any of them is not empty. |
+| `purity` | `true` | Run the `purity` job. With `true`, at least one of the three forbidden lists must be set, otherwise the job fails with a message that says so. Set `false` to opt out on purpose. |
+| `forbidden-packages`, `forbidden-binaries`, `forbidden-namespaces` | empty | The denylists of `php-oss-purity-check`. |
+| `docs-only-paths` | empty | Glob patterns of documentation files, separated by commas or new lines (`docs/**`, `**/*.md`). A pull request that changes only matching files skips `checks`, `lowest` and `highest`; `ci-required` still reports success. Empty: every pull request runs everything. |
 | `source-directories` | `src, classes` | Directories that `purity` scans. |
 | `bc-check` | `false` | Run `bc-report`. |
-| `bc-baseline` | empty | Baseline tag of `bc-report`; empty reads the latest published tag. |
+| `bc-baseline` | empty | Baseline tag of `bc-report`; empty reads the highest tag by semantic version precedence. |
 | `bc-mode` | `auto` | `auto`, `report` or `block`, as in the action. |
 | `release-tag-guard` | `true` | Run `release-tag-pending` on a pull request. A library without a release-please manifest sets it `false`. |
 | `release-manifest-file` | `.release-please-manifest.json` | Path of the release-please manifest, relative to the checkout root, for `release-tag-pending`. A library that keeps it elsewhere sets this instead of turning the guard off. |
@@ -341,13 +344,15 @@ Secret: `composer-auth` (optional), passed with one explicit line. Never `secret
 | `bc-breaks` | Number of `@api` breaks that `bc-report` found. Empty without `bc-check` and in a dry run. |
 | `bc-baseline` | The baseline tag that `bc-report` compared with. Empty without `bc-check` and in a dry run. |
 | `bc-mode` | `report` or `block`. Empty without `bc-check` and in a dry run. |
-| `release-tag-result` | `pass`, `fail` or `skip` (the Release PR, or a dry run). Empty when the job did not run. |
+| `release-tag-result` | `pass`, `fail` or `skip` (a dry run). Empty when the job did not run. |
 
 ### Permissions, concurrency and checkout
 
-Every job asks for `contents: read` and nothing more. Every checkout uses `persist-credentials: false`; `bc-report` and `release-tag-pending` use `fetch-depth: 0`, because they read tags and the history of the base branch. The `composer-auth` secret reaches only the `with:` of the steps that install dependencies.
+Every job asks for `contents: read` and nothing more. Every checkout uses `persist-credentials: false`; `bc-report`, `release-tag-pending` and (with `docs-only-paths` on a pull request) `changes` use `fetch-depth: 0`, because they read tags and the history of the base branch. The `composer-auth` secret reaches only the `with:` of the steps that install dependencies.
 
-Each check job has its own `concurrency` group (workflow name, ref, PHP version), so a newer pull request run replaces an older one. That group is inside the called workflow and differs from the caller's, so it cannot cancel the caller's other jobs, and it cannot cancel a whole run when the caller has several jobs or workflows. A caller therefore also sets `concurrency` with `cancel-in-progress` on its own workflow, and `paths-ignore` for changes that need no CI.
+Each check job has its own `concurrency` group (workflow name, ref, PHP version), so a newer pull request run replaces an older one. That group is inside the called workflow and differs from the caller's, so it cannot cancel the caller's other jobs, and it cannot cancel a whole run when the caller has several jobs or workflows. A caller therefore also sets `concurrency` with `cancel-in-progress` on its own workflow.
+
+**Do not put `paths-ignore` (or `paths`) on the `pull_request` trigger of a workflow whose `ci-required` is a required check.** A pull request that matches the filter starts no run, so the required check is never reported and the pull request waits forever. Filter inside the workflow instead: set `docs-only-paths`, and a documentation-only pull request still starts the workflow, skips the heavy jobs (`checks`, `lowest`, `highest`), runs the cheap ones (`plan`, `changes`, `purity`, `release-tag-pending`) and reports `ci-required` as success.
 
 ### Example
 
@@ -355,10 +360,8 @@ Each check job has its own `concurrency` group (workflow name, ref, PHP version)
 name: CI
 
 on:
+  # No paths-ignore here: ci-required is a required check and must report on every pull request.
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   push:
     branches:
       - main
@@ -377,6 +380,10 @@ jobs:
       contents: read
     uses: <owner>/actions/.github/workflows/php-library-ci.yml@<sha40> # php-library-check-vX.Y.Z
     with:
+      # A pull request that changes only these files skips the heavy jobs; ci-required still passes.
+      docs-only-paths: |
+        docs/**
+        **/*.md
       # The Release PR runs the full matrix.
       full-matrix: ${{ startsWith(github.head_ref, 'release-please--') }}
       static-checks-php: "8.3"
