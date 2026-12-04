@@ -15,8 +15,9 @@ scanned, and only that (prose such as a README is never read):
     ``require-dev`` is not checked;
   * composer.lock: every runtime ``packages`` entry must match the allowlist,
     so a transitive dependency outside it fails (``packages-dev`` is not);
-  * every ``*.php`` file under the source directories: a ``use`` import or a
-    fully qualified name (with a leading backslash) must be in the library's
+  * every ``*.php`` file under the source directories, read as code only (inline
+    HTML, strings, heredoc and nowdoc and comments are skipped; attributes are
+    code): a ``use`` import or a fully qualified name (with a leading backslash) must be in the library's
     own namespaces (its composer.json ``autoload`` and ``autoload-dev``
     psr-4/psr-0), in a namespace PHP itself provides, or in a namespace of an
     allowed package, read from the ``autoload`` section of that package in
@@ -206,13 +207,83 @@ def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str]
     return lowered.split("\\")[0] in {vendor.replace("-", "").replace("_", "") for vendor in vendors}
 
 
-def blank_comments(text: str) -> str:
-    """Replaces comments with blanks that keep every new line, so line numbers survive."""
-    def keep_lines(match: re.Match[str]) -> str:
-        return re.sub(r"[^\n]", " ", match.group(0))
-    text = re.sub(r"/\*.*?\*/", keep_lines, text, flags=re.DOTALL)
-    text = re.sub(r"(?<!:)//[^\n]*", keep_lines, text)
-    return re.sub(r"#(?!\[)[^\n]*", keep_lines, text)
+def blank(chunk: str) -> str:
+    """Replaces every character but the new lines with a space, so line numbers survive."""
+    return re.sub(r"[^\n]", " ", chunk)
+
+
+PHP_OPEN = re.compile(r"<\?(?:php(?![A-Za-z0-9_])|=)", re.IGNORECASE)
+# The next thing that can hide a name in PHP code. ``#[`` is an attribute, which is code.
+PHP_TOKEN = re.compile(
+    r"'|\"|<<<[ \t]*(?:'(" + NAME + r")'|\"(" + NAME + r")\"|(" + NAME + r"))\r?\n|//|#(?!\[)|/\*|\?>"
+)
+SINGLE_QUOTE_STOP = re.compile(r"['\\]")
+DOUBLE_QUOTE_STOP = re.compile(r'["\\]')
+
+
+def string_end(text: str, start: int, stop: re.Pattern[str]) -> int:
+    """Index after the quote that closes the string opened just before start; the end of text when it never closes."""
+    position = start
+    while True:
+        match = stop.search(text, position)
+        if match is None:
+            return len(text)
+        if match.group() == "\\":
+            position = match.end() + 1  # skip the escaped character
+        else:
+            return match.end()
+
+
+def mask_php(text: str) -> str:
+    """Returns text with everything that is not PHP code blanked.
+
+    Blanked: inline HTML outside ``<?php ... ?>``, single- and double-quoted
+    strings, heredoc and nowdoc bodies (PHP 7.3 rules: the closing identifier
+    may be indented), and ``//``, ``#`` and ``/* */`` comments. ``#[`` opens an
+    attribute, which is code. New lines are kept, so line numbers survive. One
+    forward pass: an unterminated string, heredoc or comment runs to the end of
+    the file, so the cost is linear in the size of the file.
+    """
+    out: list[str] = []
+    position, size = 0, len(text)
+    while position < size:
+        opener = PHP_OPEN.search(text, position)
+        if opener is None:
+            out.append(blank(text[position:]))
+            break
+        out.append(blank(text[position:opener.start()]))
+        out.append(opener.group())
+        position = opener.end()
+        while position < size:
+            token = PHP_TOKEN.search(text, position)
+            if token is None:
+                out.append(text[position:])
+                position = size
+                break
+            out.append(text[position:token.start()])
+            kind = token.group()
+            if kind == "?>":
+                out.append(kind)
+                position = token.end()
+                break
+            if kind == "'":
+                end = string_end(text, token.end(), SINGLE_QUOTE_STOP)
+            elif kind == '"':
+                end = string_end(text, token.end(), DOUBLE_QUOTE_STOP)
+            elif kind == "//" or kind == "#":
+                newline, close = text.find("\n", token.end()), text.find("?>", token.end())
+                candidates = [index for index in (newline, close) if index != -1]
+                end = min(candidates) if candidates else size
+            elif kind == "/*":
+                close = text.find("*/", token.end())
+                end = size if close == -1 else close + 2
+            else:
+                label = token.group(1) or token.group(2) or token.group(3)
+                closing = re.compile(r"^[ \t]*" + re.escape(label) + r"(?![A-Za-z0-9_])", re.MULTILINE).search(text, token.end())
+                end = size if closing is None else closing.end()
+            out.append(blank(text[token.start():end]))
+            position = end
+    return "".join(out)
 
 
 USE_STATEMENT = re.compile(r"^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([^;(]+);", re.MULTILINE)
@@ -239,7 +310,7 @@ def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) 
     hits = []
     for path in files:
         try:
-            text = blank_comments(path.read_text(encoding="utf-8"))
+            text = mask_php(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             continue  # a binary file holds no readable name
         relative = path.relative_to(directory).as_posix()
