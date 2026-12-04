@@ -103,8 +103,7 @@
       "component": "php-library-check",
       "changelog-path": "CHANGELOG.md",
       "versioning": "default",
-      "prerelease": false,
-      "release-as": "1.6.0"
+      "prerelease": false
     },
     "php-library-ci-check": {
       "component": "php-library-ci-check",
