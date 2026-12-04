@@ -1,26 +1,26 @@
 # php-oss-purity-check
 
-Fails when an open-source PHP package depends on, calls or imports something that its denylist forbids, for example a proprietary package. Publishes and deletes nothing.
+Fails when an open-source PHP package leaves its allowlist: a runtime dependency, or an imported namespace, that is not the library's own, PHP core or an allowed package. Publishes and deletes nothing.
 
 A composite action, `php-oss-purity-check/action.yml`: it runs as a step of a job of the caller, after `actions/checkout`. It needs neither PHP nor Composer: it reads the files with the Python of the runner.
 
-The component has no denylist of its own. The caller sets every list in `with:`, and at least one of `forbidden-packages`, `forbidden-binaries` and `forbidden-namespaces` must be non-empty.
+The component has no list of its own. The caller sets `allowed-packages` in `with:`; an empty list fails (the `php-library-ci` workflow skips this check only with `purity: false`).
 
 ## What it does
 
-1. Validates the inputs before anything else: `path` stays inside the checkout and holds a `composer.json`; each regular expression compiles; each namespace is a PHP namespace prefix; at least one denylist is set. A dry run stops after printing the plan.
-2. Scans, and only these files (prose such as a README is never read):
-   - `composer.json`: `require` and `require-dev` against `forbidden-packages`, and the commands of `scripts` against `forbidden-binaries`;
-   - `composer.lock` (when present): `packages` and `packages-dev` against `forbidden-packages`, so a transitive dependency fails;
-   - every file under `bin/` against `forbidden-binaries`, and in every `.github/workflows/*.yml` or `*.yaml` only the `run:` values (a one-line value, or a `|`/`>` block with its indented lines) against the same list. A `with:` input such as `forbidden-binaries: acme-dev-tools`, a step `name:` and a comment are not invocations and are never read, so a caller can declare the list in its own workflow. `forbidden-packages` and `forbidden-namespaces` never read workflows;
-   - every `*.php` file under `source-directories` against `forbidden-namespaces`.
+1. Validates the inputs before anything else: `path` stays inside the checkout and holds a `composer.json`; `allowed-packages` is not empty and holds package names or globs; the source directories stay inside `path`. A dry run stops after printing the plan.
+2. Checks, and only these files (prose such as a README is never read):
+   - `composer.json`: every `require` entry must match `allowed-packages`. `php`, `ext-*`, `lib-*` and `composer-*` platform entries are ignored; `require-dev` is not checked;
+   - `composer.lock` (when present): every runtime `packages` entry must match, so a transitive dependency outside the allowlist fails; `packages-dev` is not checked;
+   - every `*.php` file under `source-directories`: a `use` import (also `use function`, `use const` and group use) or a fully qualified name with a leading backslash must be in a namespace that is the library's own (`autoload` and `autoload-dev` `psr-4`/`psr-0` of its `composer.json`), provided by PHP itself, or declared by the `autoload` of an allowed package in `composer.lock`. There is no second list: the namespaces of the allowed packages come from the lock. Without a `composer.lock`, an allowed package is recognised by its vendor only: the first segment of the namespace equals the vendor of an `allowed-packages` entry whose vendor is not a wildcard. Names with no namespace separator are global (`\DateTime`, `strlen`) and are never checked; comments are not read.
 3. Prints each hit as `file:line: reason` in the log, writes the same list to the job summary and fails when there is at least one hit.
+
+Not checked: the binaries that Composer scripts, `bin/` and workflows call. Telling a tool of an allowed package from a shell builtin or a system command needs a shell parser, and a heuristic is noisy on every project.
 
 Matching rules:
 
-- A forbidden package is a name or a regular expression that must match the whole name, ignoring case: `acme/core` matches only that package, `acme/.*` matches every package of the vendor.
-- A forbidden binary matches as a whole word: `acme-tool` matches `vendor/bin/acme-tool build` and not `acme-tool-extra`.
-- A forbidden namespace matches the prefix as written (`Vendor\Package`) or doubled in a string (`Vendor\\Package`), and not a longer name (`Vendor\PackageExtra`) nor a namespace that merely ends the same way (`Other\Vendor\Package`).
+- An `allowed-packages` entry is a glob on the whole package name, ignoring case: `vendor/package` matches only that package, `vendor/*` every package of the vendor, `*/*` everything.
+- A namespace matches an allowed prefix as itself or as a parent (`Psr\Log` allows `Psr\Log\LoggerInterface`), never a longer name (`Psr\LogExtra`).
 
 Paths in the report are relative to `path`.
 
@@ -33,9 +33,7 @@ Nothing. The component writes no file besides the job summary and the step outpu
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `path` | `.` | Directory of the package, relative to the checkout. |
-| `forbidden-packages` | empty | Composer package names or regular expressions (whole name), separated by commas or new lines. |
-| `forbidden-binaries` | empty | Binary names, separated by commas or new lines. |
-| `forbidden-namespaces` | empty | PHP namespace prefixes, separated by commas or new lines. |
+| `allowed-packages` | empty (fails) | Globs of the Composer vendors and packages allowed at runtime (`vendor/*`, `vendor/package`), separated by commas or new lines. |
 | `source-directories` | `src, classes` | PHP source directories, relative to `path`. A missing one is skipped. |
 | `dry-run` | `false` | Validate and print the plan only. |
 
@@ -48,7 +46,7 @@ Nothing. The component writes no file besides the job summary and the step outpu
 
 ## Variables and secrets
 
-The action reads no variable and no secret. A caller that keeps a list in a variable passes it in `with:`, for example `forbidden-packages: ${{ vars.PHP_OSS_PURITY_CHECK_FORBIDDEN_PACKAGES }}`.
+The action reads no variable and no secret. A caller that keeps the list in a variable passes it in `with:`, for example `allowed-packages: ${{ vars.PHP_OSS_PURITY_CHECK_ALLOWED_PACKAGES }}`.
 
 ## Permissions
 
@@ -73,20 +71,17 @@ jobs:
           persist-credentials: false
       - uses: <owner>/actions/php-oss-purity-check@php-oss-purity-check-v1
         with:
-          forbidden-packages: |
-            acme/core
-            acme/licensing
-          forbidden-binaries: acme-dev-tools
-          forbidden-namespaces: |
-            Acme\Core
-            Acme\Licensing
+          allowed-packages: |
+            psr/*
+            symfony/*
+            <vendor>/ui
           source-directories: src, classes
 ```
 
 A hit looks like this in the log and in the job summary:
 
 ```text
-composer.json:8: require-dev declares the forbidden package acme/dev-tools
-composer.lock:412: packages locks the forbidden package acme/licensing
-classes/Service.php:5: uses the forbidden namespace Acme\Core
+composer.json:8: require declares acme/dev-tools, which is not in the allowlist
+composer.lock:412: packages locks acme/licensing, which is not in the allowlist
+classes/Service.php:5: imports Acme\Core\Kernel, which is not in the allowlist (the library's own, PHP core or an allowed package)
 ```

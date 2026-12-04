@@ -1,0 +1,11 @@
+{
+    "name": "acme/fqn-and-groups",
+    "require": {
+        "psr/log": "^3.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Acme\\FqnAndGroups\\": "src/"
+        }
+    }
+}

@@ -206,7 +206,7 @@ class PhpLibraryCiTest(unittest.TestCase):
         block = self.input_block("purity")
         self.assertIn("type: boolean", block)
         self.assertIn("default: true", block)
-        # no condition on the forbidden lists: empty lists must fail inside the action, never skip the job
+        # no condition on allowed-packages: an empty list must fail inside the action, never skip the job
         conditions = [line for line in self.jobs["purity"] if line.startswith("    if:")]
         self.assertEqual(conditions, ["    if: ${{ inputs.purity }}"])
 

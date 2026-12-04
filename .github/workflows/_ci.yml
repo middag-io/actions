@@ -358,7 +358,7 @@ jobs:
       path: php-library-check/tests/fixtures/basic
       full-matrix: true
       composer-scripts: check:schemas
-      forbidden-packages: example/forbidden
+      allowed-packages: psr/*
       bc-check: true
       dry-run: true
 

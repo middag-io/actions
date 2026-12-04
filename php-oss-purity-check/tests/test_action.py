@@ -16,8 +16,8 @@ from pathlib import Path
 
 COMPONENT = Path(__file__).resolve().parent.parent
 TEXT = (COMPONENT / "action.yml").read_text(encoding="utf-8")
-INPUTS = ("path", "forbidden-packages", "forbidden-binaries", "forbidden-namespaces", "source-directories", "dry-run")
-ENV_NAMES = ("CHECK_PATH", "FORBIDDEN_PACKAGES", "FORBIDDEN_BINARIES", "FORBIDDEN_NAMESPACES", "SOURCE_DIRECTORIES")
+INPUTS = ("path", "allowed-packages", "source-directories", "dry-run")
+ENV_NAMES = ("CHECK_PATH", "ALLOWED_PACKAGES", "SOURCE_DIRECTORIES")
 
 
 def declared(section):
@@ -45,22 +45,22 @@ class ActionWiringTest(unittest.TestCase):
             self.assertNotIn("${{", block)
 
     def test_both_steps_map_every_input_through_env(self):
-        for name in ("Check the inputs", "Scan for proprietary dependencies"):
+        for name in ("Check the inputs", "Scan against the allowlist"):
             body = step(name)
             for env_name in ENV_NAMES:
                 with self.subTest(step=name, env=env_name):
                     self.assertRegex(body, rf"{env_name}: \$\{{\{{ inputs\.[a-z-]+ \}}\}}")
-        plan, scan = step("Check the inputs"), step("Scan for proprietary dependencies")
+        plan, scan = step("Check the inputs"), step("Scan against the allowlist")
         self.assertIn("DRY_RUN: ${{ inputs.dry-run }}", plan)
         self.assertNotIn("DRY_RUN", scan)
 
     def test_plan_runs_always_and_scan_never_in_a_dry_run(self):
         self.assertNotIn("if:", step("Check the inputs"))
-        self.assertIn("if: ${{ inputs.dry-run != 'true' }}", step("Scan for proprietary dependencies"))
-        self.assertLess(TEXT.index("- name: Check the inputs"), TEXT.index("- name: Scan for proprietary dependencies"))
+        self.assertIn("if: ${{ inputs.dry-run != 'true' }}", step("Scan against the allowlist"))
+        self.assertLess(TEXT.index("- name: Check the inputs"), TEXT.index("- name: Scan against the allowlist"))
 
     def test_scan_writes_outputs_and_summary_and_has_an_id(self):
-        body = step("Scan for proprietary dependencies")
+        body = step("Scan against the allowlist")
         self.assertIn("id: scan", body)
         self.assertIn('--github-output="$GITHUB_OUTPUT"', body)
         self.assertIn('--summary-file="$GITHUB_STEP_SUMMARY"', body)
@@ -72,10 +72,8 @@ class ActionWiringTest(unittest.TestCase):
         self.assertNotIn("continue-on-error", TEXT)
         self.assertNotIn("|| true", TEXT)
 
-    def test_default_denylists_are_empty(self):
-        for name in ("forbidden-packages", "forbidden-binaries", "forbidden-namespaces"):
-            with self.subTest(input=name):
-                self.assertRegex(TEXT, rf'  {name}:\n(?:    .*\n)*?    default: ""')
+    def test_the_default_allowlist_is_empty(self):
+        self.assertRegex(TEXT, r'  allowed-packages:\n(?:    .*\n)*?    default: ""')
 
 
 if __name__ == "__main__":

@@ -82,7 +82,12 @@
             "type": "library",
             "license": [
                 "Apache-2.0"
-            ]
+            ],
+            "autoload": {
+                "psr-4": {
+                    "Acme\\Framework\\": "src/"
+                }
+            }
         },
         {
             "name": "acme-io/ui",
@@ -104,7 +109,12 @@
             "type": "library",
             "license": [
                 "Apache-2.0"
-            ]
+            ],
+            "autoload": {
+                "psr-4": {
+                    "Acme\\Ui\\": "src/"
+                }
+            }
         },
         {
             "name": "acme-io/wordpress",
@@ -138,7 +148,12 @@
             "type": "library",
             "license": [
                 "Apache-2.0"
-            ]
+            ],
+            "autoload": {
+                "psr-4": {
+                    "Acme\\WordPress\\": "src/"
+                }
+            }
         },
         {
             "name": "psr/container",
@@ -160,7 +175,12 @@
             "type": "library",
             "license": [
                 "MIT"
-            ]
+            ],
+            "autoload": {
+                "psr-4": {
+                    "Psr\\Container\\": "src/"
+                }
+            }
         },
         {
             "name": "psr/log",
@@ -182,7 +202,12 @@
             "type": "library",
             "license": [
                 "MIT"
-            ]
+            ],
+            "autoload": {
+                "psr-4": {
+                    "Psr\\Log\\": "src/"
+                }
+            }
         }
     ],
     "packages-dev": [

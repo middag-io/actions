@@ -1,9 +1,0 @@
-name: CI
-jobs:
-  purity:
-    steps:
-      - name: Purity
-        uses: acme/actions/php-oss-purity-check@v1
-        with:
-          forbidden-binaries: acme-dev-tools
-      - run: composer test

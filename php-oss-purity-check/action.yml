@@ -1,37 +1,27 @@
-# Composite action: fails when an open-source PHP package depends on, calls or
-# imports a package, binary or namespace of a denylist that the caller sets.
-# Needs no PHP and no Composer: it reads composer.json, composer.lock, bin/,
-# the workflows and the PHP sources with the Python of the runner.
+# Composite action: fails when an open-source PHP package requires a package, or
+# imports a namespace, outside the allowlist that the caller sets.
+# Needs no PHP and no Composer: it reads composer.json, composer.lock and the
+# PHP sources with the Python of the runner.
 # See README.md next to this file for the inputs, what the action deletes
 # (nothing) and the permissions it needs.
 name: PHP OSS purity check
 description: >-
-  Scans composer.json, composer.lock, bin/, .github/workflows/ and the PHP
-  source directories for the forbidden packages, binaries and namespaces given
-  in the inputs, and fails on any hit. Publishes and deletes nothing.
+  Checks composer.json, composer.lock and the PHP source directories against
+  the allowed-packages input: a runtime package, or an imported namespace, that
+  is not the library's own, PHP core or an allowed package fails. Publishes and
+  deletes nothing.
 
 inputs:
   path:
     description: Directory of the package, relative to the checkout.
     required: false
     default: "."
-  forbidden-packages:
+  allowed-packages:
     description: >-
-      Composer package names or regular expressions that must match a whole
-      name, separated by commas or new lines. Searched in composer.json
-      (require, require-dev) and composer.lock (packages, packages-dev).
-    required: false
-    default: ""
-  forbidden-binaries:
-    description: >-
-      Binary names, separated by commas or new lines. Searched in the scripts
-      of composer.json, in the files under bin/ and in .github/workflows/.
-    required: false
-    default: ""
-  forbidden-namespaces:
-    description: >-
-      PHP namespace prefixes such as Vendor\Package, separated by commas or new
-      lines. Searched in the PHP files of source-directories.
+      Globs of the Composer vendors and packages that may be a runtime
+      dependency (vendor/*, vendor/package), separated by commas or new lines.
+      Required: an empty list fails. Platform entries (php, ext-*, lib-*) are
+      ignored.
     required: false
     default: ""
   source-directories:
@@ -58,38 +48,30 @@ runs:
       shell: bash
       env:
         CHECK_PATH: ${{ inputs.path }}
-        FORBIDDEN_PACKAGES: ${{ inputs.forbidden-packages }}
-        FORBIDDEN_BINARIES: ${{ inputs.forbidden-binaries }}
-        FORBIDDEN_NAMESPACES: ${{ inputs.forbidden-namespaces }}
+        ALLOWED_PACKAGES: ${{ inputs.allowed-packages }}
         SOURCE_DIRECTORIES: ${{ inputs.source-directories }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" plan \
           --workspace="$GITHUB_WORKSPACE" \
           --path="$CHECK_PATH" \
-          --forbidden-packages="$FORBIDDEN_PACKAGES" \
-          --forbidden-binaries="$FORBIDDEN_BINARIES" \
-          --forbidden-namespaces="$FORBIDDEN_NAMESPACES" \
+          --allowed-packages="$ALLOWED_PACKAGES" \
           --source-directories="$SOURCE_DIRECTORIES" \
           --dry-run="$DRY_RUN"
 
-    - name: Scan for proprietary dependencies
+    - name: Scan against the allowlist
       id: scan
       if: ${{ inputs.dry-run != 'true' }}
       shell: bash
       env:
         CHECK_PATH: ${{ inputs.path }}
-        FORBIDDEN_PACKAGES: ${{ inputs.forbidden-packages }}
-        FORBIDDEN_BINARIES: ${{ inputs.forbidden-binaries }}
-        FORBIDDEN_NAMESPACES: ${{ inputs.forbidden-namespaces }}
+        ALLOWED_PACKAGES: ${{ inputs.allowed-packages }}
         SOURCE_DIRECTORIES: ${{ inputs.source-directories }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" run \
           --workspace="$GITHUB_WORKSPACE" \
           --path="$CHECK_PATH" \
-          --forbidden-packages="$FORBIDDEN_PACKAGES" \
-          --forbidden-binaries="$FORBIDDEN_BINARIES" \
-          --forbidden-namespaces="$FORBIDDEN_NAMESPACES" \
+          --allowed-packages="$ALLOWED_PACKAGES" \
           --source-directories="$SOURCE_DIRECTORIES" \
           --github-output="$GITHUB_OUTPUT" \
           --summary-file="$GITHUB_STEP_SUMMARY"

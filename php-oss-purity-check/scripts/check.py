@@ -1,4 +1,4 @@
-"""Fails when an open-source PHP package depends on, calls or imports a denied package.
+"""Fails when an open-source PHP package leaves its allowlist.
 
 Two subcommands, both called by action.yml:
 
@@ -6,18 +6,28 @@ Two subcommands, both called by action.yml:
         nothing else; a dry run stops here.
   run   scans the project and prints every hit as ``file:line: reason``.
 
-What is scanned, and only that (prose such as a README is never read):
+The only input is ``allowed-packages``: globs of the vendors and packages that
+may be a runtime dependency (``vendor/*``, ``vendor/package``). What is
+scanned, and only that (prose such as a README is never read):
 
-  * composer.json: ``require`` and ``require-dev`` against forbidden-packages,
-    the values of ``scripts`` against forbidden-binaries;
-  * composer.lock: ``packages`` and ``packages-dev`` against
-    forbidden-packages, so a transitive dependency fails;
-  * every file under ``bin/`` against forbidden-binaries, and in every
-    ``.github/workflows/*.yml`` only the ``run:`` values (one line or a block
-    scalar with its continuation), so a ``with:`` input, a step name or a
-    comment that merely names the binary is not an invocation;
-  * every ``*.php`` file under the source directories against
-    forbidden-namespaces.
+  * composer.json: every ``require`` entry must match the allowlist; ``php``,
+    ``ext-*``, ``lib-*`` and ``composer-*`` platform entries are ignored, and
+    ``require-dev`` is not checked;
+  * composer.lock: every runtime ``packages`` entry must match the allowlist,
+    so a transitive dependency outside it fails (``packages-dev`` is not);
+  * every ``*.php`` file under the source directories: a ``use`` import or a
+    fully qualified name (with a leading backslash) must be in the library's
+    own namespaces (its composer.json ``autoload`` and ``autoload-dev``
+    psr-4/psr-0), in a namespace PHP itself provides, or in a namespace of an
+    allowed package, read from the ``autoload`` section of that package in
+    composer.lock. Names without a namespace separator are global and are
+    never checked. Without a composer.lock, an allowed package is recognised
+    by its vendor: the first namespace segment equals the vendor of an allowlist
+    glob that has a literal vendor.
+
+Binaries called by scripts, ``bin/`` or workflows are not checked: telling a
+tool of the allowed packages from a shell builtin or a system command needs a
+shell parser, and a heuristic fails on every project.
 
 Standard library only. Run as ``python3 -I``.
 """
@@ -25,6 +35,7 @@ Standard library only. Run as ``python3 -I``.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import sys
@@ -32,7 +43,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
-SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Namespaces that PHP itself ships (extensions with a namespace, 8.2 and later).
+CORE_NAMESPACES = ("Random", "Dom", "Pdo", "Uri")
+PLATFORM = re.compile(r"^(php(-[a-z0-9]+)?|ext-.+|lib-.+|composer(-[a-z-]+)?)$", re.IGNORECASE)
+NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
 
 class CheckError(Exception):
@@ -49,16 +63,6 @@ class Hit:
         return f"{self.file}:{self.line}: {self.reason}"
 
 
-@dataclass(frozen=True)
-class Denylist:
-    packages: tuple[re.Pattern[str], ...]
-    binaries: tuple[re.Pattern[str], ...]
-    namespaces: tuple[re.Pattern[str], ...]
-    package_names: tuple[str, ...]
-    binary_names: tuple[str, ...]
-    namespace_names: tuple[str, ...]
-
-
 def split_list(value: str) -> tuple[str, ...]:
     """Reads a list separated by commas, spaces or new lines."""
     return tuple(item for item in re.split(r"[,\s]+", value) if item)
@@ -70,45 +74,18 @@ def parse_bool(name: str, value: str) -> bool:
     raise CheckError(f"input {name} must be true or false, got {value!r}")
 
 
-def compile_packages(items: Sequence[str]) -> tuple[re.Pattern[str], ...]:
-    """Each item is a package name or a regular expression that must match a whole name."""
-    patterns = []
+def build_allowlist(value: str) -> tuple[str, ...]:
+    items = tuple(item.lower() for item in split_list(value))
+    if not items:
+        raise CheckError("allowed-packages is empty; list the vendors or packages the library may depend on, such as vendor/* (the php-library-ci workflow skips this check only with purity: false)")
     for item in items:
-        try:
-            patterns.append(re.compile(item, re.IGNORECASE))
-        except re.error as error:
-            raise CheckError(f"input forbidden-packages: {item!r} is not a valid regular expression: {error}") from error
-    return tuple(patterns)
+        if not re.fullmatch(r"[a-z0-9_.*-]+/[a-z0-9_.*-]+", item):
+            raise CheckError(f"input allowed-packages: {item!r} is not a package name or a glob such as vendor/* or vendor/package")
+    return items
 
 
-def compile_binaries(items: Sequence[str]) -> tuple[re.Pattern[str], ...]:
-    """A binary matches as a whole word: not inside a longer name or path segment."""
-    for item in items:
-        if "/" in item:
-            raise CheckError(f"input forbidden-binaries: {item!r} must be a binary name, not a path")
-    return tuple(re.compile(r"(?<![\w-])" + re.escape(item) + r"(?![\w-])") for item in items)
-
-
-def compile_namespaces(items: Sequence[str]) -> tuple[re.Pattern[str], ...]:
-    """A namespace prefix matches as written (or doubled in a string) and never inside a longer name."""
-    patterns = []
-    for item in items:
-        segments = item.strip("\\").split("\\")
-        if not all(SEGMENT.fullmatch(segment) for segment in segments):
-            raise CheckError(f"input forbidden-namespaces: {item!r} is not a PHP namespace prefix such as Vendor\\Package")
-        body = r"\\{1,2}".join(re.escape(segment) for segment in segments)
-        patterns.append(re.compile(r"(?<![A-Za-z0-9_])" + body + r"(?![A-Za-z0-9_])"))
-    return tuple(patterns)
-
-
-def build_denylist(packages: str, binaries: str, namespaces: str) -> Denylist:
-    package_names, binary_names, namespace_names = split_list(packages), split_list(binaries), split_list(namespaces)
-    if not (package_names or binary_names or namespace_names):
-        raise CheckError("forbidden-packages, forbidden-binaries and forbidden-namespaces are all empty; set at least one (the php-library-ci workflow skips this check only with purity: false)")
-    return Denylist(
-        compile_packages(package_names), compile_binaries(binary_names), compile_namespaces(namespace_names),
-        package_names, binary_names, namespace_names,
-    )
+def allowed(allowlist: Sequence[str], name: str) -> bool:
+    return any(fnmatch.fnmatchcase(name.lower(), pattern) for pattern in allowlist)
 
 
 def resolve_directory(workspace: Path, value: str) -> Path:
@@ -155,138 +132,139 @@ def locate(lines: Sequence[str], pattern: str, section: str | None = None) -> in
     return 1
 
 
-def matching(patterns: Sequence[re.Pattern[str]], name: str) -> bool:
-    return any(pattern.fullmatch(name) for pattern in patterns)
-
-
-def script_values(value: object) -> list[str]:
-    """Flattens the command or the list of commands of one Composer script."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
-        return [item for entry in value for item in script_values(entry)]
-    return []
-
-
-def scan_composer_json(directory: Path, denylist: Denylist) -> list[Hit]:
+def scan_composer_json(directory: Path, allowlist: Sequence[str]) -> list[Hit]:
     data = read_json(directory / "composer.json")
     lines = (directory / "composer.json").read_text(encoding="utf-8").splitlines()
+    entries = data.get("require") or {}
+    if not isinstance(entries, dict):
+        raise CheckError("composer.json: require is not an object")
     hits = []
-    for section in ("require", "require-dev"):
-        entries = data.get(section) or {}
-        if not isinstance(entries, dict):
-            raise CheckError(f"composer.json: {section} is not an object")
-        for name in entries:
-            if matching(denylist.packages, name):
-                line = locate(lines, r'"' + re.escape(name) + r'"\s*:', section)
-                hits.append(Hit("composer.json", line, f"{section} declares the forbidden package {name}"))
-    scripts = data.get("scripts") or {}
-    if not isinstance(scripts, dict):
-        raise CheckError("composer.json: scripts is not an object")
-    for script, value in scripts.items():
-        for command in script_values(value):
-            for name, pattern in zip(denylist.binary_names, denylist.binaries):
-                if pattern.search(command):
-                    line = locate(lines, pattern.pattern, "scripts")
-                    hits.append(Hit("composer.json", line, f"script {script} calls the forbidden binary {name}"))
+    for name in entries:
+        if not PLATFORM.match(name) and not allowed(allowlist, name):
+            line = locate(lines, r'"' + re.escape(name) + r'"\s*:', "require")
+            hits.append(Hit("composer.json", line, f"require declares {name}, which is not in the allowlist"))
     return hits
 
 
-def scan_composer_lock(directory: Path, denylist: Denylist) -> list[Hit]:
+def lock_packages(directory: Path) -> list[Mapping[str, object]] | None:
     path = directory / "composer.lock"
     if not path.is_file():
+        return None
+    entries = read_json(path).get("packages") or []
+    if not isinstance(entries, list):
+        raise CheckError("composer.lock: packages is not a list")
+    return [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str)]
+
+
+def scan_composer_lock(directory: Path, allowlist: Sequence[str]) -> list[Hit]:
+    entries = lock_packages(directory)
+    if not entries:
         return []
-    data = read_json(path)
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = (directory / "composer.lock").read_text(encoding="utf-8").splitlines()
     hits = []
-    for section in ("packages", "packages-dev"):
-        entries = data.get(section) or []
-        if not isinstance(entries, list):
-            raise CheckError(f"composer.lock: {section} is not a list")
-        for entry in entries:
-            name = entry.get("name") if isinstance(entry, dict) else None
-            if isinstance(name, str) and matching(denylist.packages, name):
-                line = locate(lines, r'"name"\s*:\s*"' + re.escape(name) + '"', section)
-                hits.append(Hit("composer.lock", line, f"{section} locks the forbidden package {name}"))
+    for entry in entries:
+        name = str(entry["name"])
+        if not allowed(allowlist, name):
+            line = locate(lines, r'"name"\s*:\s*"' + re.escape(name) + '"', "packages")
+            hits.append(Hit("composer.lock", line, f"packages locks {name}, which is not in the allowlist"))
     return hits
 
 
-def text_files(directory: Path, patterns: Sequence[str]) -> list[Path]:
-    found: set[Path] = set()
-    for pattern in patterns:
-        found.update(path for path in directory.glob(pattern) if path.is_file() and not path.is_symlink())
-    return sorted(found)
-
-
-RUN_KEY = re.compile(r"^(\s*(?:-\s+)*)run\s*:(?:\s+(.*))?$")
-
-
-def workflow_run_lines(lines: Sequence[str]) -> list[tuple[int, str]]:
-    """Returns (1-based line, text) of every ``run:`` value of a workflow.
-
-    A minimal indentation-based reader, not a YAML parser: a ``run:`` key opens
-    a value made of the rest of its line and of every following line that is
-    blank or indented deeper than the key (a ``|`` or ``>`` block scalar, or a
-    plain multi-line scalar). Shell comment lines inside the value and a plain
-    trailing `` # comment`` are dropped. Other keys (``with:``, ``name:``) and
-    YAML comments are never returned.
-    """
-    found: list[tuple[int, str]] = []
-    key_indent = None
-    for number, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        indent = len(line) - len(line.lstrip(" "))
-        if key_indent is not None:
-            if not stripped or indent > key_indent:
-                if stripped and not stripped.startswith("#"):
-                    found.append((number, line))
-                continue
-            key_indent = None
-        match = RUN_KEY.match(line)
-        if not match:
-            continue
-        key_indent = len(match.group(1))  # column of the key, after any "- " marker
-        value = match.group(2) or ""
-        if re.match(r"^[|>][+-]?\d*\s*(#.*)?$", value):
-            continue
-        value = re.sub(r"\s#.*$", "", value)
-        if value.strip():
-            found.append((number, value))
+def autoload_namespaces(section: object) -> list[str]:
+    """Namespace prefixes of an autoload (or autoload-dev) section: psr-4 and psr-0 keys."""
+    found: list[str] = []
+    if isinstance(section, dict):
+        for kind in ("psr-4", "psr-0"):
+            mapping = section.get(kind)
+            if isinstance(mapping, dict):
+                found += [key.strip("\\") for key in mapping if isinstance(key, str) and key.strip("\\")]
     return found
 
 
-def scan_lines(directory: Path, files: Sequence[Path], patterns: Sequence[re.Pattern[str]], reason: str) -> list[Hit]:
+def allowed_namespaces(directory: Path, allowlist: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Returns (namespace prefixes, vendor segments) a source file may use."""
+    data = read_json(directory / "composer.json")
+    prefixes = list(CORE_NAMESPACES) + autoload_namespaces(data.get("autoload")) + autoload_namespaces(data.get("autoload-dev"))
+    vendors: list[str] = []
+    entries = lock_packages(directory)
+    if entries is None:
+        # No lock: recognise a package by its vendor, the only thing the globs say.
+        vendors = [pattern.split("/")[0] for pattern in allowlist if "*" not in pattern.split("/")[0]]
+    else:
+        for entry in entries:
+            if allowed(allowlist, str(entry["name"])):
+                prefixes += autoload_namespaces(entry.get("autoload"))
+    return prefixes, vendors
+
+
+def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str]) -> bool:
+    lowered = name.lower().strip("\\")
+    for prefix in prefixes:
+        base = prefix.lower()
+        if lowered == base or lowered.startswith(base + "\\"):
+            return True
+    return lowered.split("\\")[0] in {vendor.replace("-", "").replace("_", "") for vendor in vendors}
+
+
+def blank_comments(text: str) -> str:
+    """Replaces comments with blanks that keep every new line, so line numbers survive."""
+    def keep_lines(match: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", match.group(0))
+    text = re.sub(r"/\*.*?\*/", keep_lines, text, flags=re.DOTALL)
+    text = re.sub(r"(?<!:)//[^\n]*", keep_lines, text)
+    return re.sub(r"#(?!\[)[^\n]*", keep_lines, text)
+
+
+USE_STATEMENT = re.compile(r"^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([^;(]+);", re.MULTILINE)
+QUALIFIED_NAME = re.compile(r"(?<![A-Za-z0-9_\\])\\{1,2}(" + NAME + r"(?:\\{1,2}" + NAME + r")+)")
+
+
+def imported_names(clause: str) -> list[str]:
+    """The namespaces named by the clause of one ``use`` statement."""
+    names = []
+    for part in re.split(r",(?![^{]*\})", clause):
+        part = re.sub(r"\s+as\s+" + NAME + r"\s*$", "", part.strip(), flags=re.IGNORECASE)
+        group = re.match(r"\\?(" + NAME + r"(?:\\" + NAME + r")*)\\\{", part)
+        name = group.group(1) if group else part.strip().lstrip("\\")
+        if group:
+            names.append(name)
+        elif re.fullmatch(NAME + r"(?:\\" + NAME + r")+", name):
+            names.append(name)
+    return names
+
+
+def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) -> tuple[list[Hit], int]:
+    prefixes, vendors = allowed_namespaces(directory, allowlist)
+    files = sorted({path for source in sources for path in directory.glob(f"{source}/**/*.php") if path.is_file() and not path.is_symlink()})
     hits = []
     for path in files:
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            text = blank_comments(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
-            continue  # a binary file holds no readable call
+            continue  # a binary file holds no readable name
         relative = path.relative_to(directory).as_posix()
-        numbered = list(enumerate(lines, start=1))
-        if relative.startswith(".github/workflows/"):
-            numbered = workflow_run_lines(lines)
-        for number, text in numbered:
-            for pattern in patterns:
-                match = pattern.search(text)
-                if match:
-                    hits.append(Hit(relative, number, reason.format(match.group(0).replace("\\\\", "\\"))))
-    return hits
+        found: dict[tuple[int, str], str] = {}
+        for match in USE_STATEMENT.finditer(text):
+            number = text.count("\n", 0, match.start(1)) + 1
+            for name in imported_names(match.group(1)):
+                found[(number, name)] = "imports"
+        for number, line in enumerate(text.splitlines(), start=1):
+            if USE_STATEMENT.match(line) or re.match(r"\s*namespace\b", line):
+                continue
+            for match in QUALIFIED_NAME.finditer(line):
+                found.setdefault((number, match.group(1).replace("\\\\", "\\")), "uses")
+        for (number, name), verb in sorted(found.items()):
+            if not namespace_allowed(name, prefixes, vendors):
+                hits.append(Hit(relative, number, f"{verb} {name}, which is not in the allowlist (the library's own, PHP core or an allowed package)"))
+    return hits, len(files)
 
 
-def scan(directory: Path, denylist: Denylist, sources: Sequence[str]) -> tuple[list[Hit], int]:
+def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) -> tuple[list[Hit], int]:
     """Returns the hits and the number of files read."""
-    hits = scan_composer_json(directory, denylist) + scan_composer_lock(directory, denylist)
+    hits = scan_composer_json(directory, allowlist) + scan_composer_lock(directory, allowlist)
     scanned = 1 + (directory / "composer.lock").is_file()
-    if denylist.binaries:
-        files = text_files(directory, ["bin/**/*", ".github/workflows/*.yml", ".github/workflows/*.yaml"])
-        scanned += len(files)
-        hits += scan_lines(directory, files, denylist.binaries, "calls the forbidden binary {}")
-    if denylist.namespaces:
-        files = text_files(directory, [f"{source}/**/*.php" for source in sources])
-        scanned += len(files)
-        hits += scan_lines(directory, files, denylist.namespaces, "uses the forbidden namespace {}")
-    return hits, scanned
+    php_hits, php_files = scan_php(directory, allowlist, sources)
+    return hits + php_hits, scanned + php_files
 
 
 def write_outputs(github_output: str, outputs: Mapping[str, str]) -> None:
@@ -309,32 +287,31 @@ def write_summary(summary_file: str, hits: Sequence[Hit], scanned: int) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def prepare(args: argparse.Namespace) -> tuple[Path, Denylist, tuple[str, ...]]:
-    denylist = build_denylist(args.forbidden_packages, args.forbidden_binaries, args.forbidden_namespaces)
+def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...]]:
+    allowlist = build_allowlist(args.allowed_packages)
     directory = resolve_directory(Path(args.workspace), args.path)
-    return directory, denylist, resolve_sources(directory, args.source_directories)
+    return directory, allowlist, resolve_sources(directory, args.source_directories)
 
 
 def run_plan(args: argparse.Namespace) -> int:
     dry_run = parse_bool("dry-run", args.dry_run)
-    directory, denylist, sources = prepare(args)
+    directory, allowlist, sources = prepare(args)
     print(("would scan: " if dry_run else "plan: ") + str(directory))
-    print("forbidden packages: " + (", ".join(denylist.package_names) or "none"))
-    print("forbidden binaries: " + (", ".join(denylist.binary_names) or "none"))
-    print("forbidden namespaces: " + (", ".join(denylist.namespace_names) or "none") + " in " + (", ".join(sources) or "no directory"))
+    print("allowed packages: " + ", ".join(allowlist))
+    print("source directories: " + (", ".join(sources) or "none"))
     return 0
 
 
 def run_check(args: argparse.Namespace) -> int:
-    directory, denylist, sources = prepare(args)
-    hits, scanned = scan(directory, denylist, sources)
+    directory, allowlist, sources = prepare(args)
+    hits, scanned = scan(directory, allowlist, sources)
     for hit in hits:
         print(hit.render())
     write_summary(args.summary_file, hits, scanned)
     write_outputs(args.github_output, {"violations": str(len(hits)), "scanned-files": str(scanned)})
     print(f"{len(hits)} violations in {scanned} files")
     if hits:
-        raise CheckError(f"{len(hits)} violations of the open-source boundary; see the list above")
+        raise CheckError(f"{len(hits)} violations of the allowlist; see the list above")
     return 0
 
 
@@ -354,9 +331,7 @@ def parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name)
         sub.add_argument("--workspace", default=".")
         sub.add_argument("--path", default=".")
-        sub.add_argument("--forbidden-packages", default="")
-        sub.add_argument("--forbidden-binaries", default="")
-        sub.add_argument("--forbidden-namespaces", default="")
+        sub.add_argument("--allowed-packages", default="")
         sub.add_argument("--source-directories", default="src, classes")
         sub.add_argument("--github-output", default="")
         if name == "plan":

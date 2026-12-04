@@ -9,5 +9,10 @@
     },
     "scripts": {
         "test": "phpunit"
+    },
+    "autoload": {
+        "psr-4": {
+            "Acme\\Clean\\": "src/"
+        }
     }
 }

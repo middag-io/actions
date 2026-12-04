@@ -273,7 +273,7 @@ A pull request from a fork gets no secrets: a library with private dependencies 
 `.github/workflows/php-library-ci.yml` is the CI pipeline of one PHP library, for its pull requests and pushes. It is the one named exception to "a check is a composite action only" (see `AGENTS.md`): a family CI pipeline workflow. It is thin. It only composes composite actions of this repository, so that a library calls one workflow instead of copying the same jobs:
 
 - [`php-library-check`](README.md) for the checks, the lowest and highest dependency versions and, through its `bc-check` input, the `@api` backward-compatibility report;
-- [`php-oss-purity-check`](../php-oss-purity-check/README.md) for the forbidden packages, binaries and namespaces;
+- [`php-oss-purity-check`](../php-oss-purity-check/README.md) for the allowlist of runtime packages and imported namespaces;
 - [`github-release-tag-pending-check`](../github-release-tag-pending-check/README.md) for the pending-release guard;
 - [`php-library-ci-check`](../php-library-ci-check/README.md) for the two small decisions of the workflow, the plan of the PHP version matrix and the `ci-required` gate, so that no logic is inline shell and both have unit tests.
 
@@ -288,12 +288,12 @@ The workflow has no folder of its own: it is versioned and released with `php-li
 | `lowest` | `lowest: true`, not a docs-only pull request | The lowest dependency versions, on the lowest PHP version of the matrix; tests only. |
 | `highest` | `full-matrix: true`, not a docs-only pull request | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset and `expect-majors` checked; tests only. |
 | `changes` | always | `php-library-ci-check` in `changes` mode: `docs-only` is `true` on a pull request that changes only files that match `docs-only-paths`. Reads the git history only when `docs-only-paths` is set on a pull request. |
-| `purity` | `purity: true` (default) | `php-oss-purity-check`. With all three forbidden lists empty it fails and says so; only `purity: false` skips it. |
+| `purity` | `purity: true` (default) | `php-oss-purity-check`. With `allowed-packages` empty it fails and says so; only `purity: false` skips it. |
 | `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. A report, not a gate. |
 | `release-tag-pending` | `release-tag-guard: true` on a `pull_request` | Fails a pull request that changes a workflow file while a release is pending. |
 | `ci-required` | always | The aggregator (`php-library-ci-check` in `gate` mode): the required check of the caller. |
 
-`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix`, `purity: false`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest` and `highest` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: empty forbidden lists do not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
+`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix`, `purity: false`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest` and `highest` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
 
 ### The two-level matrix
 
@@ -321,8 +321,8 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `test-script` | `test` | Composer script that runs the tests, in every job. |
 | `expect-majors` | empty | Installed packages and their version, checked in `checks` and `highest` (not in `lowest`: its lower bounds resolve older majors on purpose). |
 | `tool-cache-paths` | empty | Cache paths of the static check tools (see "Tool caches"). |
-| `purity` | `true` | Run the `purity` job. With `true`, at least one of the three forbidden lists must be set, otherwise the job fails with a message that says so. Set `false` to opt out on purpose. |
-| `forbidden-packages`, `forbidden-binaries`, `forbidden-namespaces` | empty | The denylists of `php-oss-purity-check`. |
+| `purity` | `true` | Run the `purity` job. With `true`, `allowed-packages` must be set, otherwise the job fails with a message that says so. Set `false` to opt out on purpose. |
+| `allowed-packages` | empty | Globs of the vendors and packages the library may depend on at runtime (`php-oss-purity-check`). Required while `purity` is `true`. |
 | `docs-only-paths` | empty | Glob patterns of documentation files, separated by commas or new lines (`docs/**`, `**/*.md`). A pull request that changes only matching files skips `checks`, `lowest` and `highest`; `ci-required` still reports success. Empty: every pull request runs everything. |
 | `source-directories` | `src, classes` | Directories that `purity` scans. |
 | `bc-check` | `false` | Run `bc-report`. |
@@ -390,10 +390,9 @@ jobs:
       composer-scripts: check:schemas
       expect-majors: |
         symfony/console:8
-      forbidden-packages: |
-        <vendor>/proprietary-package
-      forbidden-namespaces: |
-        <Vendor>\Proprietary
+      allowed-packages: |
+        psr/*
+        symfony/*
       bc-check: true
     secrets:
       composer-auth: ${{ secrets.PHP_LIBRARY_CHECK_COMPOSER_AUTH }}

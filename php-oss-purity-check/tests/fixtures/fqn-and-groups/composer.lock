@@ -1,0 +1,22 @@
+{
+    "packages": [
+        {
+            "name": "psr/log",
+            "autoload": {
+                "psr-4": {
+                    "Psr\\Log\\": "src"
+                }
+            }
+        }
+    ],
+    "packages-dev": [
+        {
+            "name": "acme-io/dev-tools",
+            "autoload": {
+                "psr-4": {
+                    "Acme\\DevTools\\": "src"
+                }
+            }
+        }
+    ]
+}

@@ -13,8 +13,8 @@
 # A job that an input disables is skipped and accepted: lowest, highest and
 # purity by their inputs, and checks, lowest and highest on a docs-only pull
 # request (the changes job said so). Any other skipped, failed or cancelled
-# job fails ci-required. The purity job runs by default and fails when no
-# forbidden list is set; only purity: false skips it.
+# job fails ci-required. The purity job runs by default and fails when
+# allowed-packages is empty; only purity: false skips it.
 #
 # The composer-auth secret comes from one explicit line in the caller; it is
 # never inherited. Reference the workflow by full commit SHA with a version
@@ -90,7 +90,7 @@ on:
         required: false
         default: ""
       purity:
-        description: Run the purity job. It runs by default and fails when the three forbidden lists are empty; set false to opt out of the purity check on purpose.
+        description: Run the purity job. It runs by default and fails when allowed-packages is empty; set false to opt out of the purity check on purpose.
         type: boolean
         required: false
         default: true
@@ -99,23 +99,13 @@ on:
         type: string
         required: false
         default: ""
-      forbidden-packages:
-        description: Composer package names or regular expressions that the package must not depend on. With purity true, at least one of the three forbidden lists must be set.
-        type: string
-        required: false
-        default: ""
-      forbidden-binaries:
-        description: Binary names that the scripts, bin/ and workflows must not call.
-        type: string
-        required: false
-        default: ""
-      forbidden-namespaces:
-        description: PHP namespace prefixes that the sources must not import.
+      allowed-packages:
+        description: Globs of the Composer vendors and packages that the library may depend on at runtime, such as "psr/*" or "vendor/package", separated by commas or new lines. With purity true it must be set. A runtime package outside it, and an imported namespace that is not the library's own, PHP core or an allowed package's, fail the purity job.
         type: string
         required: false
         default: ""
       source-directories:
-        description: Directories of PHP source that the purity job scans, relative to path, separated by commas or new lines.
+        description: Directories of PHP source whose imports the purity job checks, relative to path, separated by commas or new lines.
         type: string
         required: false
         default: src, classes
@@ -344,8 +334,8 @@ jobs:
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
-  # Runs by default and fails when the three forbidden lists are empty, so a
-  # library cannot lose the check by leaving the lists out; purity: false is
+  # Runs by default and fails when allowed-packages is empty, so a library
+  # cannot lose the check by leaving the list out; purity: false is
   # the explicit opt-out. Needs no PHP and no Composer.
   purity:
     name: purity
@@ -364,9 +354,7 @@ jobs:
         uses: $/php-oss-purity-check
         with:
           path: ${{ inputs.path }}
-          forbidden-packages: ${{ inputs.forbidden-packages }}
-          forbidden-binaries: ${{ inputs.forbidden-binaries }}
-          forbidden-namespaces: ${{ inputs.forbidden-namespaces }}
+          allowed-packages: ${{ inputs.allowed-packages }}
           source-directories: ${{ inputs.source-directories }}
           dry-run: ${{ inputs.dry-run }}
 
