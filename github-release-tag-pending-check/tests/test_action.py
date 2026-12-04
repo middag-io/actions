@@ -9,7 +9,7 @@ from pathlib import Path
 
 COMPONENT = Path(__file__).resolve().parent.parent
 TEXT = (COMPONENT / "action.yml").read_text(encoding="utf-8")
-INPUTS = ["path", "manifest-file", "config-file", "base-ref", "head-ref", "head-sha", "changed-files", "dry-run"]
+INPUTS = ["path", "manifest-file", "config-file", "base-ref", "head-sha", "changed-files", "dry-run"]
 OUTPUTS = ["result", "pending-tags", "workflow-files"]
 
 

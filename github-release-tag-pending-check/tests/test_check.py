@@ -56,10 +56,6 @@ class TagNameTest(unittest.TestCase):
         files = [".github/workflows/ci.yml", ".github/actionlint.yaml", "a/.github/workflows/x.yml", "README.md"]
         self.assertEqual(check.workflow_changes(files), [".github/workflows/ci.yml"])
 
-    def test_release_pr_branch(self):
-        self.assertTrue(check.is_release_pr("release-please--branches--main"))
-        self.assertFalse(check.is_release_pr("feature/release-please--x"))
-
 
 class ScriptTest(unittest.TestCase):
     def setUp(self):
@@ -92,11 +88,11 @@ class ScriptTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "change")
 
-    def run_check(self, head_ref="topic", extra=()):
+    def run_check(self, extra=()):
         output = Path(self.repo, ".git", "out")
         output.write_text("", encoding="utf-8")
         result = subprocess.run(
-            [sys.executable, "-I", str(SCRIPT), f"--workspace={self.repo}", "--base-ref=main", f"--head-ref={head_ref}",
+            [sys.executable, "-I", str(SCRIPT), f"--workspace={self.repo}", "--base-ref=main",
              f"--github-output={output}", *extra],
             capture_output=True, text=True, check=False, env={**os.environ, **GIT_ENV},
         )
@@ -129,12 +125,25 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual((code, outputs["result"]), (0, "pass"))
         self.assertEqual(json.loads(outputs["pending-tags"]), [])
 
-    def test_release_pr_branch_is_exempt(self):
+    def test_a_release_pr_that_touches_no_workflow_passes_by_the_same_rule(self):
         self.build("single")
+        self.topic_change("CHANGELOG.md")
+        self.topic_change(".release-please-manifest.json")
+        code, _out, outputs = self.run_check()
+        self.assertEqual((code, outputs["result"]), (0, "pass"))
+
+    def test_a_branch_named_like_a_release_pr_is_not_exempt(self):
+        self.build("single")
+        self.git("switch", "-q", "-c", "release-please--branches--main")
         self.topic_change(WORKFLOW)
-        code, out, outputs = self.run_check(head_ref="release-please--branches--main")
-        self.assertEqual((code, outputs["result"]), (0, "skip"))
-        self.assertIn("exempt", out)
+        code, out, outputs = self.run_check()
+        self.assertEqual((code, outputs["result"]), (1, "fail"))
+        self.assertNotIn("exempt", out)
+
+    def test_the_head_ref_argument_no_longer_exists(self):
+        self.build("single")
+        code, _out, _outputs = self.run_check(extra=("--head-ref=release-please--branches--main",))
+        self.assertEqual(code, 2)
 
     def test_monorepo_with_component_tags_reports_only_the_missing_ones(self):
         self.build("monorepo", tags=["alpha-check-v1.2.0", "v3.0.0"])

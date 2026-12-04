@@ -13,11 +13,10 @@ This component is the prevention: the pull request that would open that window c
 ## What it does
 
 1. Validates the inputs before anything else. A dry run stops after printing the tags it would check.
-2. Skips (passes) a pull request whose head branch starts with `release-please--`: the Release PR itself is exempt.
-3. Reads the release-please manifest and configuration **at the tip of the base branch** (`refs/remotes/origin/<base-ref>`) and derives the release tag of each package version the way release-please names it, from `release-please-config.json`: `<component><tag-separator>[v]<version>`, where the component part is present only when the package has a `component` and `include-component-in-tag` is not `false`, `v` is present unless `include-v-in-tag` is `false`, and `tag-separator` defaults to `-`. A package option overrides the top-level one. A root package (`.`) without a component gets `v<version>`. A package at version `0.0.0` was never released and is skipped.
-4. Lists the tags of the checkout (`git tag --list`). A tag that is missing is pending.
-5. Lists the files that the pull request changes: `git diff --name-only <base>...<head>` (the merge base with the base branch, so what landed on the base after the branch point is not counted), or the list of the `changed-files` input.
-6. Fails when at least one tag is pending **and** at least one changed file is under `.github/workflows/` (any status, added files included: the check is conservative). The error reads `release <tag> is pending (Release PR merged, tag not created yet); merge this pull request after the tag exists`, followed by how to recover, and lists the workflow files.
+2. Reads the release-please manifest and configuration **at the tip of the base branch** (`refs/remotes/origin/<base-ref>`) and derives the release tag of each package version the way release-please names it, from `release-please-config.json`: `<component><tag-separator>[v]<version>`, where the component part is present only when the package has a `component` and `include-component-in-tag` is not `false`, `v` is present unless `include-v-in-tag` is `false`, and `tag-separator` defaults to `-`. A package option overrides the top-level one. A root package (`.`) without a component gets `v<version>`. A package at version `0.0.0` was never released and is skipped.
+3. Lists the tags of the checkout (`git tag --list`). A tag that is missing is pending.
+4. Lists the files that the pull request changes: `git diff --name-only <base>...<head>` (the merge base with the base branch, so what landed on the base after the branch point is not counted), or the list of the `changed-files` input.
+5. Fails when at least one tag is pending **and** at least one changed file is under `.github/workflows/` (any status, added files included: the check is conservative). The error reads `release <tag> is pending (Release PR merged, tag not created yet); merge this pull request after the tag exists`, followed by how to recover, and lists the workflow files.
 
 The tags come from the local checkout, so the caller checks out with `fetch-depth: 0` and `fetch-tags: true`. A check that has to read the remote instead can run `git fetch --tags origin` first: the component never contacts the network itself.
 
@@ -37,7 +36,6 @@ Nothing. The component writes no file in the repository and creates no tag, rele
 | `manifest-file` | `.release-please-manifest.json` | release-please manifest, relative to `path`, read at the tip of the base branch. |
 | `config-file` | `release-please-config.json` | release-please configuration, relative to `path`, read at the tip of the base branch. |
 | `base-ref` | empty | Name of the base branch, read as `refs/remotes/origin/<base-ref>`; required unless `dry-run`. |
-| `head-ref` | empty | Name of the head branch of the pull request; `release-please--*` is exempt. |
 | `head-sha` | empty | Full SHA of the head commit; empty uses `HEAD` of the checkout. |
 | `changed-files` | empty | Changed files, separated by new lines or commas; empty computes them with `git diff`. |
 | `dry-run` | `false` | Report the tags only. |
@@ -46,7 +44,7 @@ Nothing. The component writes no file in the repository and creates no tag, rele
 
 | Output | Meaning |
 | --- | --- |
-| `result` | `pass`, `fail`, or `skip` (Release PR, or dry run). |
+| `result` | `pass`, `fail`, or `skip` (dry run). |
 | `pending-tags` | JSON array of the tags that do not exist yet. |
 | `workflow-files` | JSON array of the changed files under `.github/workflows/`. |
 
@@ -60,7 +58,7 @@ The caller grants `contents: read` to the calling job. The component asks for no
 
 ## Example
 
-Add the job to the required checks of the repository. On a pull request, with `github.head_ref` and `github.base_ref`:
+Add the job to the required checks of the repository. On a pull request, with `github.base_ref`:
 
 ```yaml
 jobs:
@@ -81,7 +79,6 @@ jobs:
         uses: <owner>/actions/github-release-tag-pending-check@github-release-tag-pending-check-v1
         with:
           base-ref: ${{ github.base_ref }}
-          head-ref: ${{ github.head_ref }}
           head-sha: ${{ github.event.pull_request.head.sha }}
 ```
 

@@ -13,8 +13,9 @@ version of each package of the release-please manifest, derives the release
 tag of each (release-please naming from the configuration), and finds the
 tags that do not exist yet: the release of that version is pending. When the
 pull request changes any file under .github/workflows/, it fails and names the
-pending tags. The Release PR itself (head branch "release-please--...") is
-exempt.
+pending tags. No pull request is exempt, the Release PR included: a Release PR
+changes only changelogs, the manifest and version files, so it passes by the
+same rule, and a branch name (which any fork can choose) never skips the check.
 
 Reads only the local checkout: the base branch as refs/remotes/origin/<base-ref>
 and the tags as refs/tags/* (git tag --list), so the caller checks out with
@@ -37,7 +38,6 @@ import subprocess
 import sys
 
 WORKFLOWS_PREFIX = ".github/workflows/"
-RELEASE_BRANCH_PREFIX = "release-please--"
 PATH_RE = re.compile(r"^(\.|(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+)$")
 BRANCH_RE = re.compile(r"^(?![-/])(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9._/+@-]+(?<![./])(?<!\.lock)$")
 SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -108,10 +108,6 @@ def workflow_changes(changed_files):
     return sorted({path for path in changed_files if path.startswith(WORKFLOWS_PREFIX)})
 
 
-def is_release_pr(head_ref):
-    return head_ref.startswith(RELEASE_BRANCH_PREFIX)
-
-
 def guidance(tags):
     names = ", ".join(tags)
     return (
@@ -163,8 +159,6 @@ def load_inputs(args):
             raise CheckError(f"input base-ref must be a branch name; run this check on a pull_request event, got {args.base_ref!r}")
         if args.head_sha and not SHA_RE.match(args.head_sha):
             raise CheckError("input head-sha must be empty or a full commit SHA")
-    if args.head_ref and not BRANCH_RE.match(args.head_ref):
-        raise CheckError(f"input head-ref must be a branch name, got {args.head_ref!r}")
     return dry_run
 
 
@@ -195,11 +189,6 @@ def check(args, git=None):
         return 0
 
     git = git or (lambda *a: run_git(directory, *a))
-    if args.head_ref and is_release_pr(args.head_ref):
-        print(f"{args.head_ref} is a release-please Release PR: exempt")
-        write_outputs(args.github_output, outputs)
-        return 0
-
     base = f"refs/remotes/origin/{args.base_ref}"
     if base not in git("for-each-ref", "--format=%(refname)", base).split():
         raise CheckError(f"{base} not found: check out the repository with its full history and tags (fetch-depth: 0)")
@@ -234,7 +223,6 @@ def build_parser():
     parser.add_argument("--manifest-file", default=".release-please-manifest.json")
     parser.add_argument("--config-file", default="release-please-config.json")
     parser.add_argument("--base-ref", default="")
-    parser.add_argument("--head-ref", default="")
     parser.add_argument("--head-sha", default="")
     parser.add_argument("--changed-files", default="")
     parser.add_argument("--dry-run", default="false")

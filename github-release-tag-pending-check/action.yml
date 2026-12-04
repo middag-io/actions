@@ -28,10 +28,6 @@ inputs:
     description: Name of the base branch of the pull request, read as refs/remotes/origin/<base-ref>. Required unless dry-run is true.
     required: false
     default: ""
-  head-ref:
-    description: Name of the head branch of the pull request. A branch that starts with release-please-- is the Release PR and is exempt.
-    required: false
-    default: ""
   head-sha:
     description: Full SHA of the head commit; empty uses HEAD of the checkout. The changed files are the diff from the merge base with the base branch.
     required: false
@@ -47,7 +43,7 @@ inputs:
 
 outputs:
   result:
-    description: pass, fail, or skip (Release PR, or a dry run).
+    description: pass, fail, or skip (a dry run).
     value: ${{ steps.check.outputs.result }}
   pending-tags:
     description: JSON array of the release tags that do not exist yet.
@@ -67,7 +63,6 @@ runs:
         MANIFEST_FILE: ${{ inputs.manifest-file }}
         CONFIG_FILE: ${{ inputs.config-file }}
         BASE_REF: ${{ inputs.base-ref }}
-        HEAD_REF: ${{ inputs.head-ref }}
         HEAD_SHA: ${{ inputs.head-sha }}
         CHANGED_FILES: ${{ inputs.changed-files }}
         DRY_RUN: ${{ inputs.dry-run }}
@@ -78,7 +73,6 @@ runs:
           --manifest-file="$MANIFEST_FILE" \
           --config-file="$CONFIG_FILE" \
           --base-ref="$BASE_REF" \
-          --head-ref="$HEAD_REF" \
           --head-sha="$HEAD_SHA" \
           --changed-files="$CHANGED_FILES" \
           --dry-run="$DRY_RUN" \
