@@ -203,6 +203,16 @@ class ChangesGitTest(unittest.TestCase):
         self.commit("README.md", "src/a.php")
         self.assertEqual(self.docs_only(), "docs-only=false")
 
+    def test_a_source_file_moved_into_docs_is_not_docs_only(self):
+        self.write("src/a.php", "<?php\n// a source file long enough to be detected as a rename\n" * 20)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "grow")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        Path(self.tmp.name, "docs").mkdir()
+        self.git("mv", "src/a.php", "docs/a.md")
+        self.git("commit", "-q", "-m", "move")
+        self.assertEqual(self.docs_only(), "docs-only=false")
+
     def test_a_branch_without_changes(self):
         self.assertEqual(self.docs_only(), "docs-only=false")
 

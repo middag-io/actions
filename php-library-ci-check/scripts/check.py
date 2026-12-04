@@ -11,7 +11,7 @@ plan  Validates the JSON lists of PHP versions and prints the lists that the
 changes  Decides whether a pull request changes only documentation files:
       docs-only is true when the event is a pull_request, docs-only-paths is
       not empty, at least one file changed and every changed file matches one
-      of the patterns. The files come from git diff --name-only
+      of the patterns. The files come from git diff --name-only --no-renames
       origin/<base-ref>...HEAD of the checkout (fetch-depth: 0). Anything
       else, a dry run included, gives false, which keeps every job on.
 
@@ -125,7 +125,7 @@ def changed_files(base_ref):
     if not BRANCH_RE.match(base_ref):
         raise CheckError(f"base-ref must be a branch name, got {base_ref!r}")
     result = subprocess.run(
-        ["git", "diff", "--name-only", f"refs/remotes/origin/{base_ref}...HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", f"refs/remotes/origin/{base_ref}...HEAD"],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if result.returncode != 0:
