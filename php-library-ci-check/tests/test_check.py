@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -18,12 +19,12 @@ check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
 
 
-def run_script(*args):
+def run_script(*args, cwd=None):
     with tempfile.TemporaryDirectory() as tmp:
         out, summary = os.path.join(tmp, "out"), os.path.join(tmp, "summary")
         done = subprocess.run(
             [sys.executable, "-I", str(SCRIPT), f"--github-output={out}", f"--summary-file={summary}", *args],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, check=False, cwd=cwd,
         )
         read = lambda p: Path(p).read_text() if os.path.exists(p) else ""
         return done.returncode, done.stdout, read(out), read(summary)
@@ -78,6 +79,144 @@ class GateTest(unittest.TestCase):
                     "checks:success:yes", "Checks:success:true", "a:success:true\na:success:true"):
             with self.subTest(raw=raw), self.assertRaises(check.CheckError):
                 check.gate(raw)
+
+
+class GateScenarioTest(unittest.TestCase):
+    """The enabled flags the php-library-ci workflow computes, as the gate reads them."""
+
+    def test_purity_skipped_without_the_opt_out_fails(self):
+        ok, report = check.gate("plan:success:true\npurity:skipped:true")
+        self.assertFalse(ok)
+        self.assertIn("purity: skipped although enabled", report[1])
+
+    def test_purity_skipped_with_the_opt_out_passes(self):
+        self.assertTrue(check.gate("plan:success:true\npurity:skipped:false")[0])
+
+    def test_purity_failure_fails_with_the_opt_out_too(self):
+        self.assertFalse(check.gate("purity:failure:false")[0])
+
+    def test_docs_only_skips_pass_only_when_the_changes_job_said_so(self):
+        docs_only = "changes:success:true\nchecks:skipped:false\nlowest:skipped:false\nhighest:skipped:false"
+        self.assertTrue(check.gate(docs_only)[0])
+        not_docs_only = "changes:success:true\nchecks:skipped:true"
+        self.assertFalse(check.gate(not_docs_only)[0])
+
+    def test_a_failed_changes_job_fails_the_gate(self):
+        # docs-only is empty then, so the workflow keeps every job enabled
+        self.assertFalse(check.gate("changes:failure:true\nchecks:skipped:true")[0])
+
+
+class DocsOnlyTest(unittest.TestCase):
+    PATTERNS = ["docs/**", "**/*.md", "LICENSE"]
+
+    def docs_only(self, *files):
+        return check.is_docs_only(list(files), self.PATTERNS)
+
+    def test_documentation_files_are_docs_only(self):
+        self.assertTrue(self.docs_only("README.md"))
+        self.assertTrue(self.docs_only("docs/guide/index.html", "CHANGELOG.md", "src/NOTES.md", "LICENSE"))
+
+    def test_one_other_file_makes_the_change_not_docs_only(self):
+        self.assertFalse(self.docs_only("README.md", "src/Service.php"))
+        self.assertFalse(self.docs_only("docs/a.md", ".github/workflows/ci.yml"))
+        self.assertFalse(self.docs_only("README.md", "composer.json"))
+
+    def test_no_changed_file_is_not_docs_only(self):
+        self.assertFalse(self.docs_only())
+
+    def test_segments_do_not_cross_directories_without_a_double_star(self):
+        self.assertFalse(check.is_docs_only(["docs/a/b.md"], ["docs/*.md"]))
+        self.assertTrue(check.is_docs_only(["docs/b.md"], ["docs/*.md"]))
+        self.assertFalse(check.is_docs_only(["xdocs/b.md"], ["docs/**"]))
+        self.assertFalse(check.is_docs_only(["docs"], ["docs/**/x"]))
+
+    def test_double_star_matches_zero_or_more_directories(self):
+        self.assertTrue(check.is_docs_only(["a.md", "x/a.md", "x/y/a.md"], ["**/*.md"]))
+        self.assertTrue(check.is_docs_only(["docs/a.txt"], ["docs/**"]))
+        self.assertTrue(check.is_docs_only(["docs/x/y/a.txt"], ["docs/**/a.txt"]))
+
+    def test_patterns_are_validated(self):
+        for raw in ("**", "*", "**/*", "/etc/**", "../x", "a b", "docs/[ab].md"):
+            with self.subTest(raw=raw), self.assertRaises(check.CheckError):
+                check.parse_patterns(raw)
+        self.assertEqual(check.parse_patterns("docs/**, **/*.md\nLICENSE"), ["docs/**", "**/*.md", "LICENSE"])
+        self.assertEqual(check.parse_patterns(""), [])
+
+    def test_many_long_segments_match_in_linear_time(self):
+        started = time.monotonic()
+        path = "/".join(["a" * 50] * 2000)
+        check.is_docs_only([path], ["**/**/**/**/*.md"])
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_only_a_pull_request_with_patterns_can_be_docs_only(self):
+        files = ["README.md"]
+        got = lambda *a: check.detect_changes(*a, files=files)["docs-only"]
+        self.assertEqual(got("**/*.md", "pull_request", "main", "false"), "true")
+        self.assertEqual(got("**/*.md", "push", "main", "false"), "false")
+        self.assertEqual(got("", "pull_request", "main", "false"), "false")
+        self.assertEqual(got("**/*.md", "pull_request", "main", "true"), "false")
+        with self.assertRaises(check.CheckError):
+            got("**/*.md", "pull_request", "main", "maybe")
+
+
+class ChangesGitTest(unittest.TestCase):
+    ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.git("init", "-q", "-b", "main")
+        self.write("src/a.php", "<?php\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "start")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "-c", "topic")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.tmp.name, *args], check=True, capture_output=True, text=True,
+                              env=self.ENV).stdout
+
+    def write(self, name, text):
+        path = Path(self.tmp.name, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, *names):
+        for name in names:
+            self.write(name, "changed\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+
+    def docs_only(self, event="pull_request"):
+        code, _out, output, _summary = run_script(
+            "--mode=changes", "--docs-only-paths=docs/**, **/*.md", f"--event-name={event}", "--base-ref=main",
+            cwd=self.tmp.name)
+        self.assertEqual(code, 0)
+        return output.strip()
+
+    def test_a_docs_only_branch(self):
+        self.commit("README.md", "docs/a/b.html")
+        self.assertEqual(self.docs_only(), "docs-only=true")
+
+    def test_a_branch_with_a_source_change(self):
+        self.commit("README.md", "src/a.php")
+        self.assertEqual(self.docs_only(), "docs-only=false")
+
+    def test_a_branch_without_changes(self):
+        self.assertEqual(self.docs_only(), "docs-only=false")
+
+    def test_a_push_is_never_docs_only(self):
+        self.commit("README.md")
+        self.assertEqual(self.docs_only("push"), "docs-only=false")
+
+    def test_a_missing_base_fails_and_names_the_fetch_depth(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        code, stdout, _out, _summary = run_script(
+            "--mode=changes", "--docs-only-paths=**/*.md", "--event-name=pull_request", "--base-ref=main",
+            cwd=self.tmp.name)
+        self.assertEqual(code, 1)
+        self.assertIn("fetch-depth: 0", stdout)
 
 
 class ScriptTest(unittest.TestCase):

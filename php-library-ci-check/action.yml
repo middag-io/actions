@@ -1,16 +1,18 @@
 # Composite action: the two small decisions of the php-library-ci workflow,
 # kept in a script with tests instead of inline shell. mode plan validates the
-# PHP version lists and prints the lists the matrix jobs read; mode gate
+# PHP version lists and prints the lists the matrix jobs read; mode changes
+# tells a docs-only pull request; mode gate
 # aggregates the results of the required jobs. Reads and writes nothing in the
 # repository. See README.md next to this file.
 name: PHP library CI check
 description: >-
-  Plans the PHP version matrix of a library CI run (mode plan) or fails unless
-  every enabled required job succeeded (mode gate). Publishes nothing.
+  Plans the PHP version matrix of a library CI run (mode plan), tells whether a
+  pull request changes only documentation (mode changes) or fails unless every
+  enabled required job succeeded (mode gate). Publishes nothing.
 
 inputs:
   mode:
-    description: plan or gate.
+    description: plan, changes or gate.
     required: true
   php-versions:
     description: Mode plan. PHP versions of the checks job, as a JSON array of strings.
@@ -24,6 +26,22 @@ inputs:
     description: Mode plan. The PHP version that runs the static checks; it must be one of php-versions.
     required: false
     default: ""
+  docs-only-paths:
+    description: Mode changes. Glob patterns of the documentation files, separated by commas or new lines, such as "docs/**" and "**/*.md". Empty means no pull request is docs-only.
+    required: false
+    default: ""
+  event-name:
+    description: Mode changes. The event of the run; only pull_request can be docs-only.
+    required: false
+    default: ""
+  base-ref:
+    description: Mode changes. Base branch of the pull request; the checkout needs refs/remotes/origin/<base-ref> (fetch-depth 0).
+    required: false
+    default: ""
+  dry-run:
+    description: Mode changes. true reads no git history and gives docs-only false.
+    required: false
+    default: "false"
   jobs:
     description: Mode gate. One line per required job, as <job>:<result>:<enabled>; result is a needs result and enabled is true or false.
     required: false
@@ -39,6 +57,9 @@ outputs:
   lowest-php-version:
     description: Mode plan. The lowest PHP version of php-versions.
     value: ${{ steps.check.outputs.lowest-php-version }}
+  docs-only:
+    description: Mode changes. true when the pull request changes only files that match docs-only-paths, else false.
+    value: ${{ steps.check.outputs.docs-only }}
 
 runs:
   using: composite
@@ -51,6 +72,10 @@ runs:
         PHP_VERSIONS: ${{ inputs.php-versions }}
         PHP_VERSIONS_HIGHEST: ${{ inputs.php-versions-highest }}
         STATIC_CHECKS_PHP: ${{ inputs.static-checks-php }}
+        DOCS_ONLY_PATHS: ${{ inputs.docs-only-paths }}
+        EVENT_NAME: ${{ inputs.event-name }}
+        BASE_REF: ${{ inputs.base-ref }}
+        DRY_RUN: ${{ inputs.dry-run }}
         JOBS: ${{ inputs.jobs }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" \
@@ -58,6 +83,10 @@ runs:
           --php-versions="$PHP_VERSIONS" \
           --php-versions-highest="$PHP_VERSIONS_HIGHEST" \
           --static-checks-php="$STATIC_CHECKS_PHP" \
+          --docs-only-paths="$DOCS_ONLY_PATHS" \
+          --event-name="$EVENT_NAME" \
+          --base-ref="$BASE_REF" \
+          --dry-run="$DRY_RUN" \
           --jobs="$JOBS" \
           --github-output="$GITHUB_OUTPUT" \
           --summary-file="$GITHUB_STEP_SUMMARY"
