@@ -33,6 +33,9 @@ new_repo() {
     printf 'name: Beta\n' >beta-check/action.yaml
     printf '# Alpha\n' >alpha-check/README.md
     printf '# Beta\n' >beta-check/README.md
+    mkdir -p php-library-check
+    printf 'name: Library check\n' >php-library-check/action.yml
+    printf 'name: Library CI\n' >.github/workflows/php-library-ci.yml
     printf 'name: Alpha\n' >.github/workflows/alpha-check.yml
     printf 'name: Beta\n' >.github/workflows/beta-check.yml
     printf 'name: CI\n' >.github/workflows/_ci.yml
@@ -90,14 +93,16 @@ expect_plan "component folder change runs its dry-run" pull_request feature \
   'components=["alpha-check"] full=true' alpha-check/README.md
 expect_plan "component workflow change runs its dry-run" pull_request feature \
   'components=["beta-check"] full=true' .github/workflows/beta-check.yml
+expect_plan "family workflow change runs the dry-run of its owner" pull_request feature \
+  'components=["php-library-check"] full=true' .github/workflows/php-library-ci.yml
 expect_plan "two components run two dry-runs" pull_request feature \
   'components=["alpha-check","beta-check"] full=true' alpha-check/README.md beta-check/README.md
 expect_plan "root documentation runs no dry-run" pull_request feature \
   'components=[] full=true' README.md docs/notes.md
 expect_plan "CI workflow change runs every dry-run" pull_request feature \
-  'components=["alpha-check","beta-check"] full=true' .github/workflows/_ci.yml
+  'components=["alpha-check","beta-check","php-library-check"] full=true' .github/workflows/_ci.yml
 expect_plan "script change runs every dry-run" pull_request feature \
-  'components=["alpha-check","beta-check"] full=true' .github/scripts/tool.sh
+  'components=["alpha-check","beta-check","php-library-check"] full=true' .github/scripts/tool.sh
 expect_plan "release pull request with changelogs only runs nothing" pull_request release-please--branches--main \
   'components=[] full=false' .release-please-manifest.json alpha-check/CHANGELOG.md
 expect_plan "release pull request with another file runs the checks" pull_request release-please--branches--main \

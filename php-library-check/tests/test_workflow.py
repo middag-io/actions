@@ -1,0 +1,215 @@
+"""Tests of the family CI pipeline workflow php-library-ci.yml.
+
+Checks that the workflow only composes composite actions of this repository,
+that each of its steps passes only inputs that the action declares, that
+ci-required needs the required jobs and never bc-report, that every job asks
+for contents: read only, that every checkout drops its credentials, that the
+composer-auth secret appears only in a step, and that third-party actions are
+pinned by full SHA.
+
+The file is read with a small reader for its layout (two-space indentation),
+standard library only.
+
+Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
+"""
+
+import os
+import re
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+COMPONENT = os.path.dirname(HERE)
+ROOT = os.path.dirname(COMPONENT)
+WORKFLOW = os.path.join(ROOT, ".github", "workflows", "php-library-ci.yml")
+COMPOSED = {"php-library-check", "php-oss-purity-check", "github-release-tag-pending-check"}
+REQUIRED_JOBS = {"plan", "checks", "lowest", "highest", "purity", "release-tag-pending"}
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().splitlines()
+
+
+def code_lines(lines):
+    return [line for line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+def action_inputs(component):
+    names, in_inputs = set(), False
+    for line in code_lines(read(os.path.join(ROOT, component, "action.yml"))):
+        if re.match(r"^\S", line):
+            in_inputs = line.startswith("inputs:")
+        elif in_inputs:
+            match = re.match(r"^  ([a-z-]+):$", line)
+            if match:
+                names.add(match.group(1))
+    return names
+
+
+def workflow_inputs(lines):
+    names, in_inputs = set(), False
+    for line in lines:
+        if re.match(r"^    [a-z]+:", line):
+            in_inputs = line.startswith("    inputs:")
+        elif in_inputs and re.match(r"^      ([a-z-]+):$", line):
+            names.add(line.strip()[:-1])
+    return names
+
+
+def jobs(lines):
+    """Returns {job id: list of its lines}."""
+    result, job, in_jobs = {}, None, False
+    for line in lines:
+        if re.match(r"^\S", line):
+            in_jobs = line.startswith("jobs:")
+            continue
+        match = re.match(r"^  ([a-z-]+):$", line)
+        if in_jobs and match:
+            job = match.group(1)
+            result[job] = []
+        elif in_jobs and job:
+            result[job].append(line)
+    return result
+
+
+def composed_steps(job_lines):
+    """Returns [(component, [with keys])] of the "uses: $/<component>" steps."""
+    steps, current, in_with = [], None, False
+    for line in job_lines:
+        match = re.match(r"^\s+uses: \$/([a-z0-9-]+)\s*$", line)
+        if match:
+            current = (match.group(1), [])
+            steps.append(current)
+            in_with = False
+        elif current and re.match(r"^        with:\s*$", line):
+            in_with = True
+        elif current and in_with:
+            key = re.match(r"^          ([a-z-]+):", line)
+            if key:
+                current[1].append(key.group(1))
+            else:
+                in_with = False
+    return steps
+
+
+class PhpLibraryCiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = code_lines(read(WORKFLOW))
+        cls.jobs = jobs(cls.lines)
+
+    def test_jobs_are_the_documented_ones(self):
+        self.assertEqual(set(self.jobs), REQUIRED_JOBS | {"bc-report", "ci-required"})
+
+    def test_it_only_composes_actions_of_this_repository(self):
+        for line in self.lines:
+            match = re.match(r"^\s+uses: (\S+)", line)
+            if not match:
+                continue
+            value = match.group(1)
+            if value.startswith("$/"):
+                self.assertIn(value[2:], COMPOSED)
+            else:
+                self.assertRegex(value, r"^actions/checkout@[0-9a-f]{40}$")
+
+    def test_third_party_actions_are_pinned_with_a_version_comment(self):
+        for line in read(WORKFLOW):
+            match = re.match(r"^\s+uses: (?!\$/)(\S+)(.*)$", line)
+            if match:
+                self.assertRegex(match.group(1), r"@[0-9a-f]{40}$")
+                self.assertRegex(match.group(2), r"^\s+# v[0-9]+\.[0-9]+\.[0-9]+$")
+
+    def test_each_step_passes_only_inputs_of_its_action(self):
+        count = 0
+        for job, body in self.jobs.items():
+            for component, keys in composed_steps(body):
+                count += 1
+                self.assertTrue(keys, job)
+                self.assertLessEqual(set(keys), action_inputs(component), job)
+                self.assertIn("dry-run", keys, job)
+        self.assertEqual(count, 6)
+
+    def test_the_inputs_of_the_workflow_reach_a_job(self):
+        text = "\n".join(self.lines)
+        names = workflow_inputs(self.lines)
+        self.assertIn("full-matrix", names)
+        for name in names:
+            self.assertIn("inputs." + name, text, name)
+
+    def test_ci_required_needs_the_required_jobs_and_never_bc_report(self):
+        needs, in_needs = set(), False
+        for line in self.jobs["ci-required"]:
+            if re.match(r"^    needs:\s*$", line):
+                in_needs = True
+            elif in_needs:
+                match = re.match(r"^      - ([a-z-]+)$", line)
+                if not match:
+                    break
+                needs.add(match.group(1))
+        self.assertEqual(needs, REQUIRED_JOBS)
+
+    def test_every_job_asks_for_contents_read_only(self):
+        self.assertIn("permissions: {}", self.lines)
+        for job, body in self.jobs.items():
+            self.assertIn("    permissions:", body, job)
+            index = body.index("    permissions:")
+            self.assertEqual(body[index + 1], "      contents: read", job)
+            self.assertFalse(body[index + 2].startswith("      "), job)
+
+    def test_every_checkout_drops_its_credentials_and_two_read_the_history(self):
+        text = "\n".join(self.lines)
+        self.assertEqual(text.count("uses: actions/checkout@"), text.count("persist-credentials: false"))
+        for job in ("bc-report", "release-tag-pending"):
+            self.assertIn("          fetch-depth: 0", self.jobs[job], job)
+        for job in ("checks", "lowest", "highest", "purity"):
+            self.assertNotIn("          fetch-depth: 0", self.jobs[job], job)
+
+    def test_the_secret_appears_only_in_the_with_of_a_step(self):
+        secret_lines = [line for line in self.lines if "secrets." in line]
+        self.assertEqual(len(secret_lines), 4)
+        for line in secret_lines:
+            self.assertEqual(
+                line.strip(),
+                "composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}",
+            )
+        self.assertNotIn("inherit", "\n".join(self.lines))
+
+    def test_jobs_with_the_secret_have_a_concurrency_group_of_their_own(self):
+        for job, body in self.jobs.items():
+            if any("secrets." in line for line in body):
+                self.assertIn("    concurrency:", body, job)
+                group = [line for line in body if line.startswith("      group: ")]
+                self.assertEqual(len(group), 1, job)
+                self.assertIn("php-library-ci-", group[0], job)
+
+    def test_bc_report_and_the_pending_release_guard_are_optional(self):
+        self.assertIn("    if: ${{ inputs.bc-check }}", self.jobs["bc-report"])
+        self.assertIn(
+            "    if: ${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}",
+            self.jobs["release-tag-pending"],
+        )
+
+    def test_the_purity_job_runs_when_any_forbidden_list_is_not_empty(self):
+        condition = "inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != ''"
+        self.assertIn("    if: ${{ " + condition + " }}", self.jobs["purity"])
+
+    def test_the_full_matrix_adds_the_highest_job_only(self):
+        self.assertIn("    if: ${{ inputs.full-matrix }}", self.jobs["highest"])
+        self.assertIn("    if: ${{ inputs.lowest }}", self.jobs["lowest"])
+        self.assertIn("          dependency-versions: highest", self.jobs["highest"])
+        self.assertIn("          dependency-versions: lowest", self.jobs["lowest"])
+
+    def test_no_expression_in_a_run_block(self):
+        in_run = False
+        for line in read(WORKFLOW):
+            if re.match(r"^\s+run: \|\s*$", line):
+                in_run = True
+                continue
+            if in_run and line.strip() and not line.startswith("          "):
+                in_run = False
+            if in_run:
+                self.assertNotIn("${{", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

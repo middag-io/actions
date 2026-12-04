@@ -372,6 +372,20 @@ wiring_php_versions_not_passed() {
   replace_in "$WORKFLOW" $'    secrets:\n' $'      php-versions:\n        description: Example versions.\n        type: string\n        default: ""\n    secrets:\n'
 }
 
+# The family CI pipeline workflow composes several components: its with:
+# keys are checked against the inputs of each component it calls.
+family_unknown_input() {
+  replace_in .github/workflows/php-library-ci.yml "          php-extensions: \${{ inputs.php-extensions }}" "          php-extension: \${{ inputs.php-extensions }}"
+}
+
+family_without_fixture() {
+  rm -rf php-library-check/tests/fixtures
+}
+
+family_without_dry_run_job() {
+  replace_in "$CI_WORKFLOW" "    uses: ./.github/workflows/php-library-ci.yml" "    uses: ./.github/workflows/other.yml"
+}
+
 no_dry_run_input() {
   add_component
   replace_in "$WORKFLOW" $'      dry-run:\n        description: Check only; no credentials and no writes.\n        type: boolean\n        default: false\n' ""
@@ -404,6 +418,9 @@ dry_run_job_outside_gate() {
 }
 
 run_case "clean repository passes" pass "" nothing
+run_case "family workflow with an unknown with: key" fail "is not an input of php-library-check/action.yml" family_unknown_input
+run_case "family workflow without the fixture of its owner" fail "has no dry-run fixture; add one under php-library-check/tests/fixtures/" family_without_fixture
+run_case "family workflow without a dry-run job" fail "component php-library-ci has no dry-run job" family_without_dry_run_job
 run_case "valid example component passes" pass "" add_component
 run_case "organization name in component content" fail "organization name in a component file;" org_in_content
 run_case "organization name in component directory name" fail "organization name in a component file or directory name" org_in_directory_name

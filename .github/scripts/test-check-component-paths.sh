@@ -31,6 +31,10 @@ new_repo() {
     printf 'name: Example\n' >"$COMPONENT/action.yml"
     printf '# Example\n' >"$COMPONENT/README.md"
     printf 'name: Example\n' >"$WORKFLOW"
+    mkdir -p php-library-check
+    printf 'name: Library check\n' >php-library-check/action.yml
+    printf '# Library check\n' >php-library-check/README.md
+    printf 'name: Library CI\n' >.github/workflows/php-library-ci.yml
     printf 'name: CI\n' >.github/workflows/_ci.yml
     printf '# Repository\n' >README.md
     git add -A
@@ -69,6 +73,11 @@ run_case "internal workflow only passes" 0 ".github/workflows/_ci.yml"
 run_case "root files and scripts pass" 0 README.md .github/scripts/example.sh
 run_case "workflow of a non-component passes" 0 ".github/workflows/other.yml"
 run_case "workflow with another folder fails" 1 "$WORKFLOW" "other/README.md"
+
+# A family CI pipeline workflow belongs to the folder of its owner.
+run_case "family workflow only fails" 1 .github/workflows/php-library-ci.yml
+run_case "family workflow with the folder of its owner passes" 0 .github/workflows/php-library-ci.yml php-library-check/README.md
+run_case "family workflow with another folder fails" 1 .github/workflows/php-library-ci.yml "$COMPONENT/README.md"
 
 # A usage error exits 2.
 cases=$((cases + 1))

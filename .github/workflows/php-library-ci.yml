@@ -1,0 +1,461 @@
+# Reusable workflow of the php-library-check component: the CI pipeline of one
+# PHP library, for its pull requests and pushes. It is thin: it only composes
+# composite actions of this repository (php-library-check, with its bc-check
+# input for the backward-compatibility report, php-oss-purity-check and
+# github-release-tag-pending-check), so a library calls one workflow instead
+# of copying the jobs. Every input is validated by those actions; the plan job
+# only checks the JSON lists of PHP versions. See php-library-check/README.md
+# ("Reusable workflow php-library-ci") for the inputs, the two-level matrix and
+# a caller example.
+#
+# Required check: ci-required. It needs plan, checks, lowest, highest, purity
+# and release-tag-pending, and never bc-report (a report, not a gate). A job
+# that an input disables is skipped and accepted; any other skipped, failed
+# or cancelled job fails ci-required.
+#
+# The composer-auth secret comes from one explicit line in the caller; it is
+# never inherited. Reference the workflow by full commit SHA with a version
+# comment (see the README).
+name: PHP Library CI
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label for the jobs, for example the label of a self-hosted runner. Default keeps the GitHub-hosted runner.
+        type: string
+        required: false
+        default: ubuntu-24.04
+      path:
+        description: Directory of the library (the one that holds composer.json), relative to the checkout.
+        type: string
+        required: false
+        default: "."
+      php-versions:
+        description: PHP versions of the pull request matrix, as a JSON array of strings. The default is the standard cell and the frontier.
+        type: string
+        required: false
+        default: '["8.3","8.4"]'
+      php-versions-full:
+        description: PHP versions of the full matrix (full-matrix true), as a JSON array of strings; replaces php-versions in the checks job.
+        type: string
+        required: false
+        default: '["8.3","8.4","8.5"]'
+      php-versions-highest:
+        description: PHP versions of the highest-dependencies job (full-matrix true), as a JSON array of strings. Empty uses the versions of the checks job.
+        type: string
+        required: false
+        default: ""
+      static-checks-php:
+        description: The one PHP version that runs the static checks; it must be in the matrix of the checks job.
+        type: string
+        required: false
+        default: "8.3"
+      php-extensions:
+        description: PHP extensions to install, separated by commas.
+        type: string
+        required: false
+        default: "mbstring, xml, curl, intl"
+      lowest:
+        description: Run an extra job on the lowest PHP version of the matrix with the lowest dependency versions.
+        type: boolean
+        required: false
+        default: true
+      full-matrix:
+        description: Run the full matrix (php-versions-full) and the highest-dependencies job. The caller sets it true on the Release PR and on a schedule.
+        type: boolean
+        required: false
+        default: false
+      composer-scripts:
+        description: More Composer scripts to run after the static checks, separated by commas or new lines.
+        type: string
+        required: false
+        default: ""
+      test-script:
+        description: Composer script that runs the tests, in every job. Empty skips it.
+        type: string
+        required: false
+        default: test
+      expect-majors:
+        description: Installed packages and the version each must have in the checks and highest jobs, as <vendor>/<package>:<major> or <vendor>/<package>:<major>.<minor>, separated by commas or new lines.
+        type: string
+        required: false
+        default: ""
+      tool-cache-paths:
+        description: Cache directories or files of the static check tools, relative to path, separated by commas or new lines.
+        type: string
+        required: false
+        default: ""
+      forbidden-packages:
+        description: Composer package names or regular expressions that the package must not depend on. The purity job runs when this or another forbidden list is not empty.
+        type: string
+        required: false
+        default: ""
+      forbidden-binaries:
+        description: Binary names that the scripts, bin/ and workflows must not call.
+        type: string
+        required: false
+        default: ""
+      forbidden-namespaces:
+        description: PHP namespace prefixes that the sources must not import.
+        type: string
+        required: false
+        default: ""
+      source-directories:
+        description: Directories of PHP source that the purity job scans, relative to path, separated by commas or new lines.
+        type: string
+        required: false
+        default: src, classes
+      bc-check:
+        description: Run the bc-report job, which reports the breaking changes of the @api symbols against a baseline tag. The job is never part of ci-required.
+        type: boolean
+        required: false
+        default: false
+      bc-baseline:
+        description: Tag (or ref) that bc-report compares with. Empty reads the latest published tag of the library.
+        type: string
+        required: false
+        default: ""
+      bc-mode:
+        description: auto, report or block, as in php-library-check.
+        type: string
+        required: false
+        default: auto
+      release-tag-guard:
+        description: On a pull request, fail when a workflow file changes while a release is pending (the version in the release-please manifest has no tag yet).
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        description: Timeout of each check job, in minutes.
+        type: number
+        required: false
+        default: 30
+      dry-run:
+        description: Validate the inputs and plan every job only; no PHP set-up, no install, no check and no scan.
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      composer-auth:
+        description: Composer credentials as a JSON object in the COMPOSER_AUTH format, for private dependencies. Empty means public dependencies only.
+        required: false
+    outputs:
+      php-versions:
+        description: The PHP versions of the checks job, as a JSON array (php-versions, or php-versions-full with full-matrix).
+        value: ${{ jobs.plan.outputs.php-versions }}
+      bc-breaks:
+        description: Number of @api breaking changes that bc-report found; empty without bc-check and in a dry run.
+        value: ${{ jobs.bc-report.outputs.bc-breaks }}
+      bc-baseline:
+        description: The baseline tag that bc-report compared with; empty without bc-check and in a dry run.
+        value: ${{ jobs.bc-report.outputs.bc-baseline }}
+      bc-mode:
+        description: report or block, the mode that bc-report ran in; empty without bc-check and in a dry run.
+        value: ${{ jobs.bc-report.outputs.bc-mode }}
+      release-tag-result:
+        description: pass, fail or skip, the result of the pending-release check; empty when the job did not run.
+        value: ${{ jobs.release-tag-pending.outputs.result }}
+
+permissions: {}
+
+jobs:
+  # Checks the JSON lists of PHP versions and prints the lists that the
+  # matrix jobs read. The composite actions validate everything else.
+  plan:
+    name: plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      php-versions: ${{ steps.plan.outputs.php-versions }}
+      php-versions-highest: ${{ steps.plan.outputs.php-versions-highest }}
+      lowest-php-version: ${{ steps.plan.outputs.lowest-php-version }}
+    steps:
+      - name: Plan the PHP version matrix
+        id: plan
+        env:
+          PHP_VERSIONS: ${{ inputs.full-matrix && inputs.php-versions-full || inputs.php-versions }}
+          PHP_VERSIONS_HIGHEST: ${{ inputs.php-versions-highest }}
+          STATIC_CHECKS_PHP: ${{ inputs.static-checks-php }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys
+
+          def fail(message):
+              print("::error::" + message)
+              sys.exit(1)
+
+          def versions(name, raw):
+              try:
+                  items = json.loads(raw)
+              except ValueError:
+                  items = None
+              ok = isinstance(items, list) and items and all(isinstance(i, str) and re.fullmatch(r"[0-9]+\.[0-9]+", i) for i in items)
+              if not ok or len(set(items)) != len(items):
+                  fail(f"{name} must be a JSON array of distinct PHP versions such as [\"8.3\",\"8.4\"]")
+              return items
+
+          checks = versions("php-versions", os.environ["PHP_VERSIONS"])
+          highest = versions("php-versions-highest", os.environ["PHP_VERSIONS_HIGHEST"]) if os.environ["PHP_VERSIONS_HIGHEST"] else checks
+          if os.environ["STATIC_CHECKS_PHP"] not in checks:
+              fail("static-checks-php must be one of the PHP versions of the checks job: no job would run the static checks")
+          lowest = min(checks, key=lambda v: tuple(int(p) for p in v.split(".")))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"php-versions={json.dumps(checks, separators=(',', ':'))}\n")
+              out.write(f"php-versions-highest={json.dumps(highest, separators=(',', ':'))}\n")
+              out.write(f"lowest-php-version={lowest}\n")
+          PY
+
+  # The locked or resolved dependencies on each PHP version of the matrix.
+  # Only static-checks-php runs the static checks.
+  checks:
+    name: checks (PHP ${{ matrix.php }})
+    needs: plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    # A run per ref, library and PHP version; a newer pull request run
+    # replaces an older one. The group differs from the caller's own group.
+    concurrency:
+      group: php-library-ci-checks-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}-${{ matrix.php }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.plan.outputs.php-versions) }}
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the library
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ matrix.php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: ${{ matrix.php == inputs.static-checks-php }}
+          composer-scripts: ${{ inputs.composer-scripts }}
+          test-script: ${{ inputs.test-script }}
+          expect-majors: ${{ inputs.expect-majors }}
+          tool-cache-paths: ${{ inputs.tool-cache-paths }}
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # The lowest dependency versions that the constraints allow, on the lowest
+  # PHP version of the matrix: proves that the declared lower bounds work.
+  lowest:
+    name: lowest dependencies
+    if: ${{ inputs.lowest }}
+    needs: plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-lowest-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the library with the lowest dependencies
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ needs.plan.outputs.lowest-php-version }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: "false"
+          test-script: ${{ inputs.test-script }}
+          dependency-versions: lowest
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # The highest dependency versions for each PHP version, only in the full
+  # matrix. config.platform.php is unset so that the PHP version of the job
+  # constrains the resolution; expect-majors proves what Composer resolved.
+  highest:
+    name: highest dependencies (PHP ${{ matrix.php }})
+    if: ${{ inputs.full-matrix }}
+    needs: plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-highest-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}-${{ matrix.php }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.plan.outputs.php-versions-highest) }}
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the library with the highest dependencies
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ matrix.php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: "false"
+          test-script: ${{ inputs.test-script }}
+          expect-majors: ${{ inputs.expect-majors }}
+          dependency-versions: highest
+          unset-platform-php: "true"
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # Runs when any forbidden list is not empty. Needs no PHP and no Composer.
+  purity:
+    name: purity
+    if: ${{ inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != '' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the OSS purity
+        uses: $/php-oss-purity-check
+        with:
+          path: ${{ inputs.path }}
+          forbidden-packages: ${{ inputs.forbidden-packages }}
+          forbidden-binaries: ${{ inputs.forbidden-binaries }}
+          forbidden-namespaces: ${{ inputs.forbidden-namespaces }}
+          source-directories: ${{ inputs.source-directories }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # A report, never a gate: ci-required does not need this job. The report is
+  # in the run summary of this job; a caller decides whether to require it.
+  bc-report:
+    name: bc-report
+    if: ${{ inputs.bc-check }}
+    needs: plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-bc-report-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      bc-breaks: ${{ steps.bc.outputs.bc-breaks }}
+      bc-baseline: ${{ steps.bc.outputs.bc-baseline }}
+      bc-mode: ${{ steps.bc.outputs.bc-mode }}
+    steps:
+      # The BC check reads the git tags.
+      - name: Check out the library with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Report the backward-compatibility breaks
+        id: bc
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ inputs.static-checks-php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: "false"
+          test-script: ""
+          bc-check: "true"
+          bc-baseline: ${{ inputs.bc-baseline }}
+          bc-mode: ${{ inputs.bc-mode }}
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # Pull requests only. Needs the history of the base branch.
+  release-tag-pending:
+    name: release-tag-pending
+    if: ${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.guard.outputs.result }}
+    steps:
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that no release is pending
+        id: guard
+        uses: $/github-release-tag-pending-check
+        with:
+          base-ref: ${{ github.base_ref }}
+          head-ref: ${{ github.head_ref }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # The required check of the caller. A skipped job passes only when an input
+  # disabled it; bc-report is not listed on purpose.
+  ci-required:
+    name: ci-required
+    if: ${{ always() }}
+    needs:
+      - plan
+      - checks
+      - lowest
+      - highest
+      - purity
+      - release-tag-pending
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail unless every enabled job succeeded
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          LOWEST_RESULT: ${{ needs.lowest.result }}
+          LOWEST_ENABLED: ${{ inputs.lowest }}
+          HIGHEST_RESULT: ${{ needs.highest.result }}
+          HIGHEST_ENABLED: ${{ inputs.full-matrix }}
+          PURITY_RESULT: ${{ needs.purity.result }}
+          PURITY_ENABLED: ${{ inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != '' }}
+          TAG_RESULT: ${{ needs.release-tag-pending.result }}
+          TAG_ENABLED: ${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}
+        run: |
+          failed=0
+          check() {
+            case "$2" in
+              success) echo "$1: success" ;;
+              skipped)
+                if [ "$3" = true ]; then
+                  echo "::error::job $1 was skipped although it is enabled"
+                  failed=1
+                else
+                  echo "$1: skipped (disabled)"
+                fi
+                ;;
+              *)
+                echo "::error::job $1 did not succeed: $2"
+                failed=1
+                ;;
+            esac
+          }
+          check plan "$PLAN_RESULT" true
+          check checks "$CHECKS_RESULT" true
+          check lowest "$LOWEST_RESULT" "$LOWEST_ENABLED"
+          check highest "$HIGHEST_RESULT" "$HIGHEST_ENABLED"
+          check purity "$PURITY_RESULT" "$PURITY_ENABLED"
+          check release-tag-pending "$TAG_RESULT" "$TAG_ENABLED"
+          exit "$failed"

@@ -18,6 +18,11 @@
 #   other file under .github/ (this script, _ci.yml, the other scripts, the
 #   lint configuration) runs the dry-run of every component.
 #
+# A family CI pipeline workflow (.github/workflows/php-library-ci.yml) has no
+# folder of its own: it belongs to the component that owns it
+# (FAMILY_WORKFLOWS below, the table of check-genericity.sh), and a change to
+# it plans that component.
+#
 # <base-ref> and <head-ref> default to HEAD^1 and HEAD: in a pull request,
 # HEAD is the merge commit and its first parent is the base branch. A
 # component is a top-level directory with an action.yml or action.yaml.
@@ -33,6 +38,7 @@ readonly BRANCH="$2"
 readonly BASE="${3:-HEAD^1}"
 readonly HEAD="${4:-HEAD}"
 readonly WORKFLOW_DIR=".github/workflows"
+readonly FAMILY_WORKFLOWS=" php-library-ci:php-library-check "
 readonly RELEASE_BRANCH_PREFIX="release-please--"
 readonly RELEASE_FILES_RE='^(\.release-please-manifest\.json|([^/]+/)*CHANGELOG\.md)$'
 
@@ -81,6 +87,12 @@ while IFS= read -r file; do
     name="${name%.yaml}"
     if [[ " ${components[*]} " == *" $name "* ]]; then
       selected["$name"]=1
+      continue
+    fi
+    if [[ "$FAMILY_WORKFLOWS" == *" $name:"* ]]; then
+      owner="${FAMILY_WORKFLOWS#*" $name:"}"
+      owner="${owner%% *}"
+      selected["$owner"]=1
       continue
     fi
   fi
