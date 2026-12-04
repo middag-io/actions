@@ -17,6 +17,8 @@ The component has no list of its own. The caller sets `allowed-packages` in `wit
 
 Not checked: the binaries that Composer scripts, `bin/` and workflows call. Telling a tool of an allowed package from a shell builtin or a system command needs a shell parser, and a heuristic is noisy on every project.
 
+Host APIs: classes of the host a library adapts (a CMS, a framework) are not Composer packages, so no allowed package declares their namespace and a `use Host\Api\Thing;` or `\Host\Api\Thing` is a hit. List those namespaces in `allowed-namespaces`; each entry is a namespace or a glob (`host_*` allows `host_privacy\Provider`) and allows itself and everything below it. Names without a namespace separator (`\HostClass`, `host_function()`) are global and are never checked, so a host with global classes needs no entry.
+
 Matching rules:
 
 - An `allowed-packages` entry is a glob on the whole package name, ignoring case: `vendor/package` matches only that package, `vendor/*` every package of the vendor, `*/*` everything.
@@ -34,6 +36,7 @@ Nothing. The component writes no file besides the job summary and the step outpu
 | --- | --- | --- |
 | `path` | `.` | Directory of the package, relative to the checkout. |
 | `allowed-packages` | empty (fails) | Globs of the Composer vendors and packages allowed at runtime (`vendor/*`, `vendor/package`), separated by commas or new lines. |
+| `allowed-namespaces` | empty | Namespaces of a host API that is not a Composer package, for example the classes of a CMS or framework the library adapts: `Host\Api`, or a glob such as `host_*`, separated by commas or new lines. A name in one of them, or below it, is allowed in the PHP sources. It never widens the `composer.json` and `composer.lock` checks. |
 | `source-directories` | `src, classes` | PHP source directories, relative to `path`. A missing one is skipped. |
 | `dry-run` | `false` | Validate and print the plan only. |
 
@@ -75,6 +78,10 @@ jobs:
             psr/*
             symfony/*
             <vendor>/ui
+          # optional: namespaces of a host API that is not a Composer package
+          allowed-namespaces: |
+            host
+            host_*
           source-directories: src, classes
 ```
 

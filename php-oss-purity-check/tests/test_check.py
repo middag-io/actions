@@ -179,6 +179,45 @@ class NonCodeTextTest(unittest.TestCase):
                 self.assertNotIn("\\a", masked)
 
 
+class HostNamespaceTest(unittest.TestCase):
+    def test_host_classes_fail_without_allowed_namespaces(self):
+        status, log = run("host-api")
+        self.assertEqual(status, 1)
+        for name in ("Host\\Api\\Thing", "host_privacy\\local\\Provider", "Host\\Api\\helper", "Host\\Api\\Output\\Writer", "host_privacy\\Other"):
+            self.assertIn(name, log)
+
+    def test_allowed_namespaces_allow_a_name_and_everything_below_it(self):
+        status, log = run("host-api", "--allowed-namespaces", "Host\\Api, host_*")
+        self.assertEqual(status, 1)
+        self.assertEqual(log.count("not in the allowlist"), 1, log)
+        self.assertIn("src/Adapter.php:13: uses Acme\\Elsewhere\\X", log)  # only the listed host APIs are allowed
+
+    def test_allowed_namespaces_do_not_allow_a_longer_name(self):
+        status, log = run("host-api", "--allowed-namespaces", "Host")
+        self.assertEqual(status, 1)
+        self.assertIn("host_privacy", log)
+        self.assertNotIn("imports Host\\Api", log)
+
+    def test_allowed_namespaces_never_widen_the_composer_checks(self):
+        status, log = run("lock-only", "--allowed-namespaces", "Acme*")
+        self.assertEqual(status, 1)
+        self.assertIn("packages locks acme-io/licensing", log)
+
+    def test_invalid_namespaces_are_refused(self):
+        for value in ("Host/Api", "Host\\\\Api", "1Host"):
+            with self.subTest(value=value):
+                status, log = run("clean", "--allowed-namespaces", value)
+                self.assertEqual(status, 1)
+                self.assertIn("allowed-namespaces", log)
+
+    def test_the_plan_prints_the_allowed_namespaces(self):
+        argv = ["plan", "--workspace", str(FIXTURES / "clean"), "--allowed-packages", ALLOWED, "--allowed-namespaces", "Host\\Api", "--dry-run", "true"]
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            self.assertEqual(check.main(argv), 0)
+        self.assertIn("allowed namespaces: host\\api", buffer.getvalue())
+
+
 class MatchTest(unittest.TestCase):
     def test_namespace_matches_a_prefix_as_itself_or_a_parent_but_not_a_longer_name(self):
         for name in ("Psr\\Log", "Psr\\Log\\LoggerInterface", "psr\\log\\x"):

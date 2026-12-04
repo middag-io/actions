@@ -6,8 +6,11 @@ Two subcommands, both called by action.yml:
         nothing else; a dry run stops here.
   run   scans the project and prints every hit as ``file:line: reason``.
 
-The only input is ``allowed-packages``: globs of the vendors and packages that
-may be a runtime dependency (``vendor/*``, ``vendor/package``). What is
+The main input is ``allowed-packages``: globs of the vendors and packages that
+may be a runtime dependency (``vendor/*``, ``vendor/package``). The optional
+``allowed-namespaces`` lists namespaces of a host API that is not a Composer
+package (a framework or CMS the library adapts); it never widens the
+composer.json and composer.lock checks. What is
 scanned, and only that (prose such as a README is never read):
 
   * composer.json: every ``require`` entry must match the allowlist; ``php``,
@@ -83,6 +86,15 @@ def build_allowlist(value: str) -> tuple[str, ...]:
         if not re.fullmatch(r"[a-z0-9_.*-]+/[a-z0-9_.*-]+", item):
             raise CheckError(f"input allowed-packages: {item!r} is not a package name or a glob such as vendor/* or vendor/package")
     return items
+
+
+def build_namespaces(value: str) -> tuple[str, ...]:
+    """Namespace prefixes of host APIs: names such as ``Host\\Api`` or globs such as ``host_*``."""
+    items = split_list(value)
+    for item in items:
+        if not re.fullmatch(r"\\?[A-Za-z_*][A-Za-z0-9_*]*(?:\\[A-Za-z_*][A-Za-z0-9_*]*)*\\?", item):
+            raise CheckError(f"input allowed-namespaces: {item!r} is not a namespace such as Host\\Api or a glob such as host_*")
+    return tuple(item.strip("\\").lower() for item in items)
 
 
 def allowed(allowlist: Sequence[str], name: str) -> bool:
@@ -198,8 +210,13 @@ def allowed_namespaces(directory: Path, allowlist: Sequence[str]) -> tuple[list[
     return prefixes, vendors
 
 
-def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str]) -> bool:
+def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str], host: Sequence[str] = ()) -> bool:
     lowered = name.lower().strip("\\")
+    # A host entry matches the name or any parent of it, so ``core*`` allows ``core\\output\\html_writer``.
+    segments = lowered.split("\\")
+    for count in range(1, len(segments) + 1):
+        if any(fnmatch.fnmatchcase("\\".join(segments[:count]), pattern) for pattern in host):
+            return True
     for prefix in prefixes:
         base = prefix.lower()
         if lowered == base or lowered.startswith(base + "\\"):
@@ -304,7 +321,7 @@ def imported_names(clause: str) -> list[str]:
     return names
 
 
-def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) -> tuple[list[Hit], int]:
+def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = ()) -> tuple[list[Hit], int]:
     prefixes, vendors = allowed_namespaces(directory, allowlist)
     files = sorted({path for source in sources for path in directory.glob(f"{source}/**/*.php") if path.is_file() and not path.is_symlink()})
     hits = []
@@ -325,16 +342,16 @@ def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) 
             for match in QUALIFIED_NAME.finditer(line):
                 found.setdefault((number, match.group(1).replace("\\\\", "\\")), "uses")
         for (number, name), verb in sorted(found.items()):
-            if not namespace_allowed(name, prefixes, vendors):
+            if not namespace_allowed(name, prefixes, vendors, host):
                 hits.append(Hit(relative, number, f"{verb} {name}, which is not in the allowlist (the library's own, PHP core or an allowed package)"))
     return hits, len(files)
 
 
-def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str]) -> tuple[list[Hit], int]:
+def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = ()) -> tuple[list[Hit], int]:
     """Returns the hits and the number of files read."""
     hits = scan_composer_json(directory, allowlist) + scan_composer_lock(directory, allowlist)
     scanned = 1 + (directory / "composer.lock").is_file()
-    php_hits, php_files = scan_php(directory, allowlist, sources)
+    php_hits, php_files = scan_php(directory, allowlist, sources, host)
     return hits + php_hits, scanned + php_files
 
 
@@ -358,24 +375,27 @@ def write_summary(summary_file: str, hits: Sequence[Hit], scanned: int) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...]]:
+def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     allowlist = build_allowlist(args.allowed_packages)
+    host = build_namespaces(args.allowed_namespaces)
     directory = resolve_directory(Path(args.workspace), args.path)
-    return directory, allowlist, resolve_sources(directory, args.source_directories)
+    return directory, allowlist, resolve_sources(directory, args.source_directories), host
 
 
 def run_plan(args: argparse.Namespace) -> int:
     dry_run = parse_bool("dry-run", args.dry_run)
-    directory, allowlist, sources = prepare(args)
+    directory, allowlist, sources, host = prepare(args)
     print(("would scan: " if dry_run else "plan: ") + str(directory))
     print("allowed packages: " + ", ".join(allowlist))
+    if host:
+        print("allowed namespaces: " + ", ".join(host))
     print("source directories: " + (", ".join(sources) or "none"))
     return 0
 
 
 def run_check(args: argparse.Namespace) -> int:
-    directory, allowlist, sources = prepare(args)
-    hits, scanned = scan(directory, allowlist, sources)
+    directory, allowlist, sources, host = prepare(args)
+    hits, scanned = scan(directory, allowlist, sources, host)
     for hit in hits:
         print(hit.render())
     write_summary(args.summary_file, hits, scanned)
@@ -403,6 +423,7 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--workspace", default=".")
         sub.add_argument("--path", default=".")
         sub.add_argument("--allowed-packages", default="")
+        sub.add_argument("--allowed-namespaces", default="")
         sub.add_argument("--source-directories", default="src, classes")
         sub.add_argument("--github-output", default="")
         if name == "plan":
