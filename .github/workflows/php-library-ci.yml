@@ -1,12 +1,12 @@
 # Reusable workflow of the php-library-check component: the CI pipeline of one
 # PHP library, for its pull requests and pushes. It is thin: it only composes
 # composite actions of this repository (php-library-check, with its bc-check
-# input for the backward-compatibility report, php-oss-purity-check and
-# github-release-tag-pending-check), so a library calls one workflow instead
-# of copying the jobs. Every input is validated by those actions; the plan job
-# only checks the JSON lists of PHP versions. See php-library-check/README.md
-# ("Reusable workflow php-library-ci") for the inputs, the two-level matrix and
-# a caller example.
+# input for the backward-compatibility report, php-oss-purity-check,
+# github-release-tag-pending-check and php-library-ci-check, which holds the
+# plan and gate decisions as a tested script), so a library calls one workflow
+# instead of copying the jobs. Every input is validated by those actions. See
+# php-library-check/README.md ("Reusable workflow php-library-ci") for the
+# inputs, the two-level matrix and a caller example.
 #
 # Required check: ci-required. It needs plan, checks, lowest, highest, purity
 # and release-tag-pending, and never bc-report (a report, not a gate). A job
@@ -126,6 +126,16 @@ on:
         type: boolean
         required: false
         default: true
+      release-manifest-file:
+        description: Path of the release-please manifest, relative to the checkout root, for the release-tag-guard job. Change it when the library keeps it in a non-default location.
+        type: string
+        required: false
+        default: .release-please-manifest.json
+      release-config-file:
+        description: Path of the release-please configuration, relative to the checkout root, for the release-tag-guard job.
+        type: string
+        required: false
+        default: release-please-config.json
       timeout-minutes:
         description: Timeout of each check job, in minutes.
         type: number
@@ -161,7 +171,8 @@ permissions: {}
 
 jobs:
   # Checks the JSON lists of PHP versions and prints the lists that the
-  # matrix jobs read. The composite actions validate everything else.
+  # matrix jobs read (php-library-ci-check, mode plan). The composite
+  # actions validate everything else.
   plan:
     name: plan
     runs-on: ${{ inputs.runner }}
@@ -175,38 +186,12 @@ jobs:
     steps:
       - name: Plan the PHP version matrix
         id: plan
-        env:
-          PHP_VERSIONS: ${{ inputs.full-matrix && inputs.php-versions-full || inputs.php-versions }}
-          PHP_VERSIONS_HIGHEST: ${{ inputs.php-versions-highest }}
-          STATIC_CHECKS_PHP: ${{ inputs.static-checks-php }}
-        run: |
-          python3 -I - <<'PY'
-          import json, os, re, sys
-
-          def fail(message):
-              print("::error::" + message)
-              sys.exit(1)
-
-          def versions(name, raw):
-              try:
-                  items = json.loads(raw)
-              except ValueError:
-                  items = None
-              ok = isinstance(items, list) and items and all(isinstance(i, str) and re.fullmatch(r"[0-9]+\.[0-9]+", i) for i in items)
-              if not ok or len(set(items)) != len(items):
-                  fail(f"{name} must be a JSON array of distinct PHP versions such as [\"8.3\",\"8.4\"]")
-              return items
-
-          checks = versions("php-versions", os.environ["PHP_VERSIONS"])
-          highest = versions("php-versions-highest", os.environ["PHP_VERSIONS_HIGHEST"]) if os.environ["PHP_VERSIONS_HIGHEST"] else checks
-          if os.environ["STATIC_CHECKS_PHP"] not in checks:
-              fail("static-checks-php must be one of the PHP versions of the checks job: no job would run the static checks")
-          lowest = min(checks, key=lambda v: tuple(int(p) for p in v.split(".")))
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"php-versions={json.dumps(checks, separators=(',', ':'))}\n")
-              out.write(f"php-versions-highest={json.dumps(highest, separators=(',', ':'))}\n")
-              out.write(f"lowest-php-version={lowest}\n")
-          PY
+        uses: $/php-library-ci-check
+        with:
+          mode: plan
+          php-versions: ${{ inputs.full-matrix && inputs.php-versions-full || inputs.php-versions }}
+          php-versions-highest: ${{ inputs.php-versions-highest }}
+          static-checks-php: ${{ inputs.static-checks-php }}
 
   # The locked or resolved dependencies on each PHP version of the matrix.
   # Only static-checks-php runs the static checks.
@@ -402,6 +387,8 @@ jobs:
         with:
           base-ref: ${{ github.base_ref }}
           head-ref: ${{ github.head_ref }}
+          manifest-file: ${{ inputs.release-manifest-file }}
+          config-file: ${{ inputs.release-config-file }}
           dry-run: ${{ inputs.dry-run }}
 
   # The required check of the caller. A skipped job passes only when an input
@@ -422,40 +409,13 @@ jobs:
       contents: read
     steps:
       - name: Fail unless every enabled job succeeded
-        env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          CHECKS_RESULT: ${{ needs.checks.result }}
-          LOWEST_RESULT: ${{ needs.lowest.result }}
-          LOWEST_ENABLED: ${{ inputs.lowest }}
-          HIGHEST_RESULT: ${{ needs.highest.result }}
-          HIGHEST_ENABLED: ${{ inputs.full-matrix }}
-          PURITY_RESULT: ${{ needs.purity.result }}
-          PURITY_ENABLED: ${{ inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != '' }}
-          TAG_RESULT: ${{ needs.release-tag-pending.result }}
-          TAG_ENABLED: ${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}
-        run: |
-          failed=0
-          check() {
-            case "$2" in
-              success) echo "$1: success" ;;
-              skipped)
-                if [ "$3" = true ]; then
-                  echo "::error::job $1 was skipped although it is enabled"
-                  failed=1
-                else
-                  echo "$1: skipped (disabled)"
-                fi
-                ;;
-              *)
-                echo "::error::job $1 did not succeed: $2"
-                failed=1
-                ;;
-            esac
-          }
-          check plan "$PLAN_RESULT" true
-          check checks "$CHECKS_RESULT" true
-          check lowest "$LOWEST_RESULT" "$LOWEST_ENABLED"
-          check highest "$HIGHEST_RESULT" "$HIGHEST_ENABLED"
-          check purity "$PURITY_RESULT" "$PURITY_ENABLED"
-          check release-tag-pending "$TAG_RESULT" "$TAG_ENABLED"
-          exit "$failed"
+        uses: $/php-library-ci-check
+        with:
+          mode: gate
+          jobs: |
+            plan:${{ needs.plan.result }}:true
+            checks:${{ needs.checks.result }}:true
+            lowest:${{ needs.lowest.result }}:${{ inputs.lowest }}
+            highest:${{ needs.highest.result }}:${{ inputs.full-matrix }}
+            purity:${{ needs.purity.result }}:${{ inputs.forbidden-packages != '' || inputs.forbidden-binaries != '' || inputs.forbidden-namespaces != '' }}
+            release-tag-pending:${{ needs.release-tag-pending.result }}:${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}

@@ -513,7 +513,10 @@ jobs:
 
       # The dry run plans the full matrix (php-versions-full), reports no BC
       # breaks (nothing ran) and skips the pending-release check: in a dry run
-      # it reports only.
+      # it reports only. release-tag-result is "skip" only because this job
+      # runs on pull_request events (dry-run jobs never run on a push): on any
+      # other event the release-tag-pending job is skipped and the output is
+      # empty.
       - name: php-library-check / Check the php-library-ci dry-run outputs
         if: ${{ !cancelled() && needs.dry-run-php-library-check.result == 'success' }}
         env:

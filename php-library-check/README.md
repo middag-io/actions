@@ -274,22 +274,23 @@ A pull request from a fork gets no secrets: a library with private dependencies 
 
 - [`php-library-check`](README.md) for the checks, the lowest and highest dependency versions and, through its `bc-check` input, the `@api` backward-compatibility report;
 - [`php-oss-purity-check`](../php-oss-purity-check/README.md) for the forbidden packages, binaries and namespaces;
-- [`github-release-tag-pending-check`](../github-release-tag-pending-check/README.md) for the pending-release guard.
+- [`github-release-tag-pending-check`](../github-release-tag-pending-check/README.md) for the pending-release guard;
+- [`php-library-ci-check`](../php-library-ci-check/README.md) for the two small decisions of the workflow, the plan of the PHP version matrix and the `ci-required` gate, so that no logic is inline shell and both have unit tests.
 
-The workflow has no folder of its own: it is versioned and released with `php-library-check`, so a caller references it with the tags of this component (`php-library-check-vX.Y.Z`, or the major tag `php-library-check-v1`), as in the example below. Each input is validated by the action that receives it; the `plan` job only checks the JSON lists of PHP versions.
+The workflow has no folder of its own: it is versioned and released with `php-library-check`, so a caller references it with the tags of this component (`php-library-check-vX.Y.Z`, or the major tag `php-library-check-v1`), as in the example below. Each input is validated by the action that receives it.
 
 ### Jobs
 
 | Job | Runs | What it does |
 | --- | --- | --- |
-| `plan` | always | Checks the JSON lists of PHP versions and that `static-checks-php` is in the matrix; prints the lists the matrix jobs read. |
+| `plan` | always | `php-library-ci-check` in `plan` mode: checks the JSON lists of PHP versions and that `static-checks-php` is in the matrix; prints the lists the matrix jobs read. |
 | `checks` | always | One job per PHP version: install, audit, `expect-majors`, tests; the static checks only on `static-checks-php`. |
 | `lowest` | `lowest: true` | The lowest dependency versions, on the lowest PHP version of the matrix; tests only. |
 | `highest` | `full-matrix: true` | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset and `expect-majors` checked; tests only. |
 | `purity` | any forbidden list not empty | `php-oss-purity-check`. Skipped when `forbidden-packages`, `forbidden-binaries` and `forbidden-namespaces` are all empty. |
 | `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. A report, not a gate. |
 | `release-tag-pending` | `release-tag-guard: true` on a `pull_request` | Fails a pull request that changes a workflow file while a release is pending. |
-| `ci-required` | always | The aggregator: the required check of the caller. |
+| `ci-required` | always | The aggregator (`php-library-ci-check` in `gate` mode): the required check of the caller. |
 
 `ci-required` needs `plan`, `checks`, `lowest`, `highest`, `purity` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it; a job that an input disables (`lowest: false`, no `full-matrix`, no forbidden list, `release-tag-guard: false` or a push) is accepted as skipped. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
 
@@ -325,6 +326,8 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `bc-baseline` | empty | Baseline tag of `bc-report`; empty reads the latest published tag. |
 | `bc-mode` | `auto` | `auto`, `report` or `block`, as in the action. |
 | `release-tag-guard` | `true` | Run `release-tag-pending` on a pull request. A library without a release-please manifest sets it `false`. |
+| `release-manifest-file` | `.release-please-manifest.json` | Path of the release-please manifest, relative to the checkout root, for `release-tag-pending`. A library that keeps it elsewhere sets this instead of turning the guard off. |
+| `release-config-file` | `release-please-config.json` | Path of the release-please configuration, relative to the checkout root, for `release-tag-pending`. |
 | `timeout-minutes` | `30` | Timeout of each check job. |
 | `dry-run` | `false` | Validate and plan every job only: no PHP set-up, no install, no check, no scan, no secret. |
 

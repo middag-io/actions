@@ -21,7 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMPONENT = os.path.dirname(HERE)
 ROOT = os.path.dirname(COMPONENT)
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "php-library-ci.yml")
-COMPOSED = {"php-library-check", "php-oss-purity-check", "github-release-tag-pending-check"}
+COMPOSED = {"php-library-check", "php-oss-purity-check", "github-release-tag-pending-check", "php-library-ci-check"}
+# Pure decision steps: they run in a dry run too, so they take no dry-run input.
+PURE = {"php-library-ci-check"}
 REQUIRED_JOBS = {"plan", "checks", "lowest", "highest", "purity", "release-tag-pending"}
 
 
@@ -126,8 +128,9 @@ class PhpLibraryCiTest(unittest.TestCase):
                 count += 1
                 self.assertTrue(keys, job)
                 self.assertLessEqual(set(keys), action_inputs(component), job)
-                self.assertIn("dry-run", keys, job)
-        self.assertEqual(count, 6)
+                if component not in PURE:
+                    self.assertIn("dry-run", keys, job)
+        self.assertEqual(count, 8)
 
     def test_the_inputs_of_the_workflow_reach_a_job(self):
         text = "\n".join(self.lines)
@@ -198,6 +201,25 @@ class PhpLibraryCiTest(unittest.TestCase):
         self.assertIn("    if: ${{ inputs.lowest }}", self.jobs["lowest"])
         self.assertIn("          dependency-versions: highest", self.jobs["highest"])
         self.assertIn("          dependency-versions: lowest", self.jobs["lowest"])
+
+    def test_the_workflow_holds_no_script(self):
+        for line in self.lines:
+            self.assertNotRegex(line, r"^\s+(- )?run:", line)
+
+    def test_the_gate_lists_every_required_job_with_the_condition_of_its_job(self):
+        body = "\n".join(self.jobs["ci-required"])
+        gate = dict(re.findall(r"^            ([a-z-]+):\$\{\{ needs\.[a-z-]+\.result \}\}:(.*)$", body, re.M))
+        self.assertEqual(set(gate), REQUIRED_JOBS)
+        self.assertEqual(gate["plan"], "true")
+        self.assertEqual(gate["checks"], "true")
+        for job in ("lowest", "highest", "purity", "release-tag-pending"):
+            condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", "\n".join(self.jobs[job]), re.M).group(1)
+            self.assertEqual(gate[job], "${{ " + condition + " }}", job)
+
+    def test_the_release_tag_guard_takes_the_release_please_file_locations(self):
+        text = "\n".join(self.jobs["release-tag-pending"])
+        self.assertIn("manifest-file: ${{ inputs.release-manifest-file }}", text)
+        self.assertIn("config-file: ${{ inputs.release-config-file }}", text)
 
     def test_no_expression_in_a_run_block(self):
         in_run = False
