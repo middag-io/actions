@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.6.0](https://github.com/middag-io/actions/compare/php-library-check-v1.5.0...php-library-check-v1.6.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **php-oss-purity-check:** allowlist check with allowed-packages replaces the forbidden-* lists
+
+### Features
+
+* family gates for PHP libraries (BC report, OSS purity, release-tag guards, library CI workflow) ([7f1ae38](https://github.com/middag-io/actions/commit/7f1ae3867a9ddbb1728d52b51fc03e82a5dfb89f))
+* **php-library-check:** add an optional [@api](https://github.com/api) backward-compatibility check ([afeb577](https://github.com/middag-io/actions/commit/afeb577b46af25c89817af0c610dedb50d3fc8c9))
+* **php-library-check:** add the php-library-ci family CI pipeline workflow ([51a52c6](https://github.com/middag-io/actions/commit/51a52c6edbb2580fb49745e4fc3dbc302554b944))
+* **php-library-check:** move the plan and gate logic of php-library-ci into a tested action ([c959bf4](https://github.com/middag-io/actions/commit/c959bf4c5d51e9f30fcd6b5adde212658f35279e))
+* **php-oss-purity-check:** allowlist check with allowed-packages replaces the forbidden-* lists ([fd2ec2e](https://github.com/middag-io/actions/commit/fd2ec2e48c6226390db0a89569808d27cbc0da8b))
+
+
+### Bug Fixes
+
+* **php-library-check:** after a stable release, the BC baseline is the highest stable tag of its major ([0984c54](https://github.com/middag-io/actions/commit/0984c54733e0019ce2e96c116160ff6e77e77be6))
+* **php-library-check:** pick the BC baseline by semver precedence and scan sources in linear time ([b6b0343](https://github.com/middag-io/actions/commit/b6b03435bf343faf47bc76f9bcd17f8d1f3472c9))
+* **php-library-check:** run purity by default, skip heavy jobs on docs-only pull requests ([f15e19c](https://github.com/middag-io/actions/commit/f15e19c8c0e7af463895de21d516310f5cd69b70))
+
 ## [1.5.0](https://github.com/middag-io/actions/compare/php-library-check-v1.4.1...php-library-check-v1.5.0) (2026-12-01)
 
 
