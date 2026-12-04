@@ -38,6 +38,13 @@ inputs:
       branch as one commit.
     required: false
     default: "true"
+  check-blocked-releases:
+    description: >-
+      Before release-please runs, fail with a clear error when a merged release pull request still waits for its
+      release and a workflow file that exists at its merge commit was modified, deleted or renamed on the target branch
+      since: GitHub rejects that release with 403 when the App token has no workflows permission (true or false).
+    required: false
+    default: "true"
   dry-run:
     description: Check the inputs, the configuration and the manifest only; no token, no network, no writes (true or false).
     required: false
@@ -116,6 +123,31 @@ runs:
         private-key: ${{ inputs.app-private-key }}
         permission-contents: write
         permission-pull-requests: write
+
+    # A merged Release PR whose release is not created yet, and whose merge
+    # commit holds a version of a workflow file that the target branch has
+    # since changed, cannot get its release with a token without the
+    # workflows permission: GitHub answers 403. Fail here with the cause and
+    # the recovery instead. Reads the GitHub API only; writes nothing.
+    - name: Check that no pending release is blocked by a workflow change
+      id: guard
+      shell: bash
+      env:
+        CONFIG_FILE: ${{ inputs.config-file }}
+        MANIFEST_FILE: ${{ inputs.manifest-file }}
+        TARGET_BRANCH: ${{ inputs.target-branch }}
+        CHECK_BLOCKED_RELEASES: ${{ inputs.check-blocked-releases }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/pending_release_guard.py" \
+          --repo="$GITHUB_REPOSITORY" \
+          --config-file="$CONFIG_FILE" \
+          --manifest-file="$MANIFEST_FILE" \
+          --target-branch="$TARGET_BRANCH" \
+          --enabled="$CHECK_BLOCKED_RELEASES" \
+          --dry-run="$DRY_RUN" \
+          --summary-file="$GITHUB_STEP_SUMMARY"
 
     - name: Run release-please
       id: release

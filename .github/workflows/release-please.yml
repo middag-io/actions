@@ -40,6 +40,11 @@ on:
         type: boolean
         required: false
         default: true
+      check-blocked-releases:
+        description: Fail before release-please runs, with a clear error, when a merged release pull request waits for its release and a workflow file changed on the target branch since its merge commit (GitHub rejects that release with 403 when the App token has no workflows permission). Set false to turn the guard off.
+        type: boolean
+        required: false
+        default: true
       dry-run:
         description: Check the inputs, the configuration and the manifest only; no token and no writes.
         type: boolean
@@ -145,5 +150,6 @@ jobs:
           target-branch: ${{ inputs.target-branch }}
           app-client-id: ${{ inputs.app-client-id }}
           dedup-merge-commits: ${{ inputs.dedup-merge-commits }}
+          check-blocked-releases: ${{ inputs.check-blocked-releases }}
           dry-run: ${{ inputs.dry-run }}
           app-private-key: ${{ !inputs.dry-run && secrets.app-private-key || '' }}

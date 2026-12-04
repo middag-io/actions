@@ -25,6 +25,7 @@ CHECK = "Check the inputs, the configuration and the manifest"
 TOKEN = "Create the GitHub App token"
 RELEASE = "Run release-please"
 OUTPUTS = "Report the releases and the release pull requests"
+GUARD = "Check that no pending release is blocked by a workflow change"
 DEDUP = "Drop merge-commit duplicates from the release notes"
 SKIP_IN_DRY_RUN = "${{ inputs.dry-run != 'true' }}"
 
@@ -64,8 +65,8 @@ class WiringTest(unittest.TestCase):
     def setUpClass(cls):
         cls.steps = read_steps(ACTION)
 
-    def test_five_steps_in_order(self):
-        self.assertEqual(list(self.steps), [CHECK, TOKEN, RELEASE, OUTPUTS, DEDUP])
+    def test_six_steps_in_order(self):
+        self.assertEqual(list(self.steps), [CHECK, TOKEN, GUARD, RELEASE, OUTPUTS, DEDUP])
         self.assertEqual(self.steps[CHECK]["id"], "check")
 
     def test_check_runs_in_every_mode_without_secrets(self):
@@ -82,11 +83,28 @@ class WiringTest(unittest.TestCase):
 
     def test_only_the_token_step_reads_the_private_key(self):
         self.assertEqual(self.steps[TOKEN]["with"]["private-key"], "${{ inputs.app-private-key }}")
-        for name in (CHECK, RELEASE, OUTPUTS):
+        for name in (CHECK, GUARD, RELEASE, OUTPUTS):
             with self.subTest(step=name):
                 step = self.steps[name]
                 values = list(step["env"].values()) + list(step["with"].values())
                 self.assertFalse(any("inputs.app-private-key }}" in value for value in values))
+
+    def test_guard_runs_after_the_token_and_before_release_please_in_every_mode(self):
+        names = list(self.steps)
+        self.assertLess(names.index(TOKEN), names.index(GUARD))
+        self.assertLess(names.index(GUARD), names.index(RELEASE))
+        guard = self.steps[GUARD]
+        self.assertEqual(guard["if"], "")
+        self.assertEqual(guard["env"]["GH_TOKEN"], "${{ steps.app-token.outputs.token }}")
+        self.assertEqual(guard["env"]["DRY_RUN"], "${{ inputs.dry-run }}")
+        self.assertEqual(guard["env"]["CHECK_BLOCKED_RELEASES"], "${{ inputs.check-blocked-releases }}")
+        self.assertNotIn("${{", guard["run"])
+        self.assertIn("scripts/pending_release_guard.py", guard["run"])
+
+    def test_guard_is_on_by_default(self):
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertRegex(text, r'  check-blocked-releases:\n(?:    .*\n)*?    default: "true"')
 
     def test_release_uses_the_app_token(self):
         self.assertEqual(self.steps[RELEASE]["with"]["token"], "${{ steps.app-token.outputs.token }}")
