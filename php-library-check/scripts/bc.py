@@ -72,7 +72,6 @@ OWNER_RE = re.compile(
 NAMESPACE_RE = re.compile(r"^[ \t]*namespace\s+([A-Za-z0-9_\\]+)\s*[;{]", re.MULTILINE)
 DECLARATION_RE = re.compile(
     r"^[ \t]*(?P<inline>/\*\*(?:(?!\*/)[^\n])*\*/[ \t]*)?"
-    r"(?:#\[[^\n]*?\][ \t]*\n?[ \t]*)*"
     r"(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b",
     re.MULTILINE,
 )
@@ -133,7 +132,7 @@ def is_prerelease(tag: str) -> bool:
 
 
 def pick_baseline(tags: Sequence[str]) -> str:
-    """The latest published tag: the latest stable tag, else the latest pre-release."""
+    """The highest tag by semantic version precedence (a pre-release sorts below its release)."""
     versions = [(parse_semver(tag), tag) for tag in tags]
     versions = [(key, tag) for key, tag in versions if key is not None]
     if not versions:
@@ -141,8 +140,7 @@ def pick_baseline(tags: Sequence[str]) -> str:
             "no semantic version tag (vX.Y.Z or vX.Y.Z-rc.N) found: check out with fetch-depth: 0 "
             "(or fetch the tags), or set bc-baseline"
         )
-    stable = [(key, tag) for key, tag in versions if not is_prerelease(tag)]
-    return max(stable or versions)[1]
+    return max(versions)[1]
 
 
 def derive_mode(baseline: str, requested: str) -> str:
@@ -201,10 +199,51 @@ def baseline_php_sources(repo: Path, ref: str) -> dict[str, str]:
     return sources
 
 
+def blank_attributes(text: str) -> str:
+    """Replaces each single-line PHP attribute (#[...]) with spaces of the same length.
+
+    Done with a bracket-depth scan instead of a regular expression: the text is
+    supplied by the pull request, and a nested-quantifier pattern over it can
+    backtrack without bound. Each character is read at most once; an attribute
+    that does not close on its line is left alone and the scan resumes after
+    that line. Offsets are kept, so positions found later still index the
+    original text.
+    """
+    pieces: list[str] = []
+    position = 0
+    while True:
+        start = text.find("#[", position)
+        if start < 0:
+            break
+        line_end = text.find("\n", start)
+        if line_end < 0:
+            line_end = len(text)
+        depth, end = 0, -1
+        for index in range(start + 1, line_end):
+            char = text[index]
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end < 0:
+            pieces.append(text[position:line_end])
+            position = line_end
+            continue
+        pieces.append(text[position:start])
+        pieces.append(" " * (end - start))
+        position = end
+    pieces.append(text[position:])
+    return "".join(pieces)
+
+
 def api_symbols(sources: Mapping[str, str]) -> set[str]:
     """Fully qualified names of the classes, interfaces, traits and enums tagged @api in their docblock."""
     tagged: set[str] = set()
-    for text in sources.values():
+    for raw in sources.values():
+        text = blank_attributes(raw)
         namespaces = [(match.start(), match.group(1)) for match in NAMESPACE_RE.finditer(text)]
         for match in DECLARATION_RE.finditer(text):
             if match.group("name") in NOT_A_NAME:

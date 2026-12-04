@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -97,8 +98,23 @@ class BaselineTest(unittest.TestCase):
     def test_numeric_prerelease_identifiers_compare_as_numbers(self):
         self.assertEqual(bc.pick_baseline(["v2.0.0-rc.6", "v2.0.0-rc.7"]), "v2.0.0-rc.7")
 
-    def test_latest_stable_once_a_stable_tag_exists(self):
-        tags = ["v2.0.0-rc.6", "v2.0.0", "v2.1.0-rc.1", "v2.0.1"]
+    def test_highest_tag_by_precedence_not_the_highest_stable_tag(self):
+        tags = ["v1.14.0", "v1.15.0", "v2.0.0-rc.5", "v2.0.0-rc.6"]
+        self.assertEqual(bc.pick_baseline(tags), "v2.0.0-rc.6")
+        self.assertEqual(bc.derive_mode(bc.pick_baseline(tags), "auto"), "report")
+
+    def test_a_release_outranks_its_release_candidates(self):
+        tags = ["v2.0.0-rc.6", "v2.0.0"]
+        self.assertEqual(bc.pick_baseline(tags), "v2.0.0")
+        self.assertEqual(bc.derive_mode(bc.pick_baseline(tags), "auto"), "block")
+
+    def test_a_release_candidate_of_the_next_minor_outranks_the_release(self):
+        tags = ["v2.0.0", "v2.1.0-rc.1"]
+        self.assertEqual(bc.pick_baseline(tags), "v2.1.0-rc.1")
+        self.assertEqual(bc.derive_mode(bc.pick_baseline(tags), "auto"), "report")
+
+    def test_latest_patch_of_the_highest_release(self):
+        tags = ["v2.0.0-rc.6", "v2.0.0", "v2.0.1", "v1.15.0"]
         self.assertEqual(bc.pick_baseline(tags), "v2.0.1")
 
     def test_no_tag_is_an_error_that_names_the_fetch_depth(self):
@@ -161,6 +177,39 @@ class ApiSymbolsTest(unittest.TestCase):
         for name, source in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.tagged(source), {"A\\X"})
+
+    def test_attribute_forms(self):
+        cases = {
+            "array argument": "<?php\nnamespace A;\n/** @api */\n#[Attr(['a', 'b'])]\nclass X {}\n",
+            "several on one line": "<?php\nnamespace A;\n/** @api */\n#[A]#[B(1)] #[C]\nclass X {}\n",
+            "inline before the class": "<?php\nnamespace A;\n/** @api */ #[A(['x'])] final class X {}\n",
+            "several lines": "<?php\nnamespace A;\n/** @api */\n#[A]\n#[B]\n\nclass X {}\n",
+        }
+        for name, source in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.tagged(source), {"A\\X"})
+
+    def test_hostile_input_is_scanned_in_linear_time(self):
+        cases = {
+            "unclosed attribute": "<?php\n#[" + "a" * 50000 + "\nclass X {}\n",
+            "unclosed on the last line": "<?php\n#[" + "a" * 50000,
+            "many attributes without a class": "#[A] " * 20000 + "\n",
+            "closings in a row": "#[" + "]#[" * 20000 + "\n",
+            "nested openings": "#[" + "[" * 50000 + "\n",
+            "blanks": "<?php\n" + " " * 50000 + "#[A]" + " " * 50000 + "\n",
+            "attribute lines": "#[A]\n" * 20000,
+        }
+        for name, source in cases.items():
+            with self.subTest(name):
+                started = time.monotonic()
+                bc.api_symbols({"src/X.php": source})
+                self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_blank_attributes_keeps_the_offsets(self):
+        text = "a #[X(['y'])] b\n#[open\n"
+        blanked = bc.blank_attributes(text)
+        self.assertEqual(len(blanked), len(text))
+        self.assertEqual(blanked, "a " + " " * 11 + " b\n#[open\n")
 
     def test_untagged_internal_and_look_alikes_are_not_api(self):
         cases = {
