@@ -1,0 +1,79 @@
+{
+  "repos/o/r": {
+    "default_branch": "main"
+  },
+  "repos/o/r/git/ref/heads/main": {
+    "object": {
+      "sha": "tttttttttttttttttttttttttttttttttttttttt"
+    }
+  },
+  "repos/o/r/contents/.github/workflows?ref=mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": [
+    {
+      "name": "ci.yml",
+      "type": "file",
+      "sha": "a1"
+    },
+    {
+      "name": "release.yml",
+      "type": "file",
+      "sha": "b1"
+    }
+  ],
+  "repos/o/r/contents/.github/workflows?ref=tttttttttttttttttttttttttttttttttttttttt": [
+    {
+      "name": "ci.yml",
+      "type": "file",
+      "sha": "a1"
+    },
+    {
+      "name": "release.yml",
+      "type": "file",
+      "sha": "b1"
+    }
+  ],
+  "repos/o/r/commits/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": {
+    "parents": [
+      {
+        "sha": "pppppppppppppppppppppppppppppppppppppppp"
+      }
+    ]
+  },
+  "repos/o/r/contents/release-please-config.json?ref=mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": {
+    "content": "eyJpbmNsdWRlLWNvbXBvbmVudC1pbi10YWciOiB0cnVlLCAiaW5jbHVkZS12LWluLXRhZyI6IHRydWUsICJ0YWctc2VwYXJhdG9yIjogIi0iLCAicGFja2FnZXMiOiB7ImFscGhhLWNoZWNrIjogeyJjb21wb25lbnQiOiAiYWxwaGEtY2hlY2sifSwgImJldGEtY2hlY2siOiB7ImNvbXBvbmVudCI6ICJiZXRhLWNoZWNrIn19fQ=="
+  },
+  "repos/o/r/contents/.release-please-manifest.json?ref=mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": {
+    "content": "eyJhbHBoYS1jaGVjayI6ICIxLjEuMCIsICJiZXRhLWNoZWNrIjogIjIuMC4wIn0="
+  },
+  "repos/o/r/contents/.release-please-manifest.json?ref=pppppppppppppppppppppppppppppppppppppppp": {
+    "content": "eyJhbHBoYS1jaGVjayI6ICIxLjAuMCIsICJiZXRhLWNoZWNrIjogIjIuMC4wIn0="
+  },
+  "repos/o/r/git/matching-refs/tags/alpha-check-v1.1.0": [],
+  "repos/o/r/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1": [
+    {
+      "number": 7,
+      "merged_at": "2030-01-01T00:00:00Z",
+      "base": {
+        "ref": "main"
+      },
+      "merge_commit_sha": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "labels": [
+        {
+          "name": "autorelease: pending"
+        }
+      ]
+    },
+    {
+      "number": 8,
+      "merged_at": "2030-01-01T00:00:00Z",
+      "base": {
+        "ref": "main"
+      },
+      "merge_commit_sha": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "labels": [
+        {
+          "name": "autorelease: tagged"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+# Composite action: fails a pull request that changes a workflow file while a
+# release of the base branch is pending (the version is in the release-please
+# manifest, its tag does not exist yet). Reads the checkout only.
+# See README.md next to this file for the inputs, what the action deletes
+# (nothing) and the permissions it needs.
+name: Release tag pending check
+description: >-
+  Fails a pull request that changes a file under .github/workflows/ while a
+  release is pending: the version in the release-please manifest of the base
+  branch has no tag yet. A release created in that window is rejected with 403
+  when the release App token has no workflows permission. The release-please
+  Release PR is exempt. Publishes nothing.
+
+inputs:
+  path:
+    description: Directory of the checkout (the repository root), relative to the workspace.
+    required: false
+    default: "."
+  manifest-file:
+    description: Path of the release-please manifest, relative to path, read at the tip of the base branch.
+    required: false
+    default: .release-please-manifest.json
+  config-file:
+    description: Path of the release-please configuration, relative to path, read at the tip of the base branch (tag naming).
+    required: false
+    default: release-please-config.json
+  base-ref:
+    description: Name of the base branch of the pull request, read as refs/remotes/origin/<base-ref>. Required unless dry-run is true.
+    required: false
+    default: ""
+  head-sha:
+    description: Full SHA of the head commit; empty uses HEAD of the checkout. The changed files are the diff from the merge base with the base branch.
+    required: false
+    default: ""
+  changed-files:
+    description: Changed files of the pull request, separated by new lines or commas. Empty computes them with git diff.
+    required: false
+    default: ""
+  dry-run:
+    description: Read the manifest and the configuration from the workspace and report the tags only; read no git history and never fail on a finding (true or false).
+    required: false
+    default: "false"
+
+outputs:
+  result:
+    description: pass, fail, or skip (a dry run).
+    value: ${{ steps.check.outputs.result }}
+  pending-tags:
+    description: JSON array of the release tags that do not exist yet.
+    value: ${{ steps.check.outputs.pending-tags }}
+  workflow-files:
+    description: JSON array of the changed files under .github/workflows/.
+    value: ${{ steps.check.outputs.workflow-files }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check for a pending release
+      id: check
+      shell: bash
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        MANIFEST_FILE: ${{ inputs.manifest-file }}
+        CONFIG_FILE: ${{ inputs.config-file }}
+        BASE_REF: ${{ inputs.base-ref }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        CHANGED_FILES: ${{ inputs.changed-files }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" \
+          --workspace="$GITHUB_WORKSPACE" \
+          --path="$CHECK_PATH" \
+          --manifest-file="$MANIFEST_FILE" \
+          --config-file="$CONFIG_FILE" \
+          --base-ref="$BASE_REF" \
+          --head-sha="$HEAD_SHA" \
+          --changed-files="$CHANGED_FILES" \
+          --dry-run="$DRY_RUN" \
+          --github-output="$GITHUB_OUTPUT" \
+          --summary-file="$GITHUB_STEP_SUMMARY"

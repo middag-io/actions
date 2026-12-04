@@ -11,13 +11,37 @@ Forms:
 
 1. Checks the inputs, the release-please configuration (`release-please-config.json` by default) and the manifest (`.release-please-manifest.json` by default) of the calling repository: both files exist and hold JSON objects, the configuration has at least one package, every manifest entry is a configured package with a SemVer version, and the paths and the target branch are valid. Outside a dry run, it also requires the GitHub App client id and private key. Any problem fails the run before a token is created.
 2. Creates a GitHub App installation token limited to the calling repository, with write access to contents and pull requests ([`actions/create-github-app-token`](https://github.com/actions/create-github-app-token)).
-3. Runs [`googleapis/release-please-action`](https://github.com/googleapis/release-please-action) with that token, the configuration and the manifest: it opens or updates the release pull request, and when that pull request merges, it creates the tag and the GitHub release. The component then turns the outputs of release-please-action, whose names depend on the package path, into the fixed-name outputs `releases` and `release-pr-*` (see "Outputs").
+3. Unless `check-blocked-releases` is `false`, fails with a clear error when a pending release cannot be created because of a workflow change. See "A release blocked by a workflow change" below.
+4. Runs [`googleapis/release-please-action`](https://github.com/googleapis/release-please-action) with that token, the configuration and the manifest: it opens or updates the release pull request, and when that pull request merges, it creates the tag and the GitHub release. The component then turns the outputs of release-please-action, whose names depend on the package path, into the fixed-name outputs `releases` and `release-pr-*` (see "Outputs").
 
-4. Unless `dedup-merge-commits` is `false`, and only when step 3 created or updated a release pull request (the `prs_created` output of release-please-action), drops the merge-commit duplicates from the release notes. See "Merge-commit duplicates" below.
+5. Unless `dedup-merge-commits` is `false`, and only when step 4 created or updated a release pull request (the `prs_created` output of release-please-action), drops the merge-commit duplicates from the release notes. See "Merge-commit duplicates" below.
 
 A pull request opened with the App token triggers the workflows of the calling repository. A pull request opened with `GITHUB_TOKEN` would not, so this component has no `GITHUB_TOKEN` fallback.
 
-In a dry run (`dry-run: true`) only step 1 runs: no token, no call to the GitHub API, no write.
+In a dry run (`dry-run: true`) only step 1 runs, plus a line that reports what step 3 would check: no token, no call to the GitHub API, no write.
+
+## A release blocked by a workflow change
+
+release-please creates a release with `POST /releases`, using the merge commit of the Release PR as `target_commitish`. The App token of this component has `contents` and `pull-requests` write, and no `workflows` permission (granting it is not recommended: it lets the token change what runs in CI). Without it, GitHub rejects the request with `403 Resource not accessible by integration` when both hold:
+
+- the `.github/workflows` of the target commit differ from the tip of the target branch, because
+- a workflow file that exists at the target commit was **modified, deleted or renamed** on the branch after the Release PR merged.
+
+A workflow file that was only **added** afterwards does not trigger the error (reproduced). The release is not created and the Release PR keeps the label `autorelease: pending`.
+
+Detection (step 3, `scripts/pending_release_guard.py`), run before release-please so that the run fails with the cause instead of the generic 403:
+
+1. List the merged pull requests into the target branch that carry the label `autorelease: pending`.
+2. For each, list `.github/workflows` at its merge commit and at the tip of the target branch (GitHub contents API) and compare the blob of each file name. A name present at the merge commit that is missing at the tip (deleted, or renamed: the old name is gone) or has another blob (modified) blocks. A name that exists only at the tip (added) never blocks, and neither does a workflow directory that is absent at the merge commit.
+3. For a blocked pull request, derive its release tags: each package whose version in the manifest at the merge commit differs from the manifest at the first parent, named with the configuration at the merge commit (`<component><tag-separator>[v]<version>`, the same rules as release-please), keeping the tags that do not exist yet. When every tag exists the release is not pending and the pull request is ignored. When the tags cannot be read, the guard prints a warning and release-please runs as before.
+
+A blocked release fails the job with an error that names the tag, the target commit, the changed workflow files and the recovery. Nothing is written. With nothing pending, or nothing blocked, the guard passes and release-please opens or updates the Release PR as usual. The guard reads the pull requests that still carry the label, so it also catches a Release PR merged by a previous run.
+
+Recovery: a maintainer creates the release in the GitHub UI, or runs `gh release create <tag> --target <merge commit of the Release PR>` with their own token, then re-runs the release workflow. release-please then finds the tag, labels the Release PR `autorelease: tagged` and continues. Until the tag exists, do not merge further workflow changes.
+
+Prevention: a library that uses this component also adds [`github-release-tag-pending-check`](../github-release-tag-pending-check/README.md) to its required checks. It fails a pull request that changes a workflow file while a release of the base branch is pending, so the window never opens. The two are independent: the check prevents, the guard detects a window that was opened anyway (a direct push, or a pull request opened before the Release PR merged).
+
+Turn the guard off with `check-blocked-releases: false`.
 
 ## Merge-commit duplicates
 
@@ -74,6 +98,7 @@ What it creates:
 | `manifest-file` | no | `.release-please-manifest.json` | Path of the release-please manifest, relative to the repository root. |
 | `target-branch` | no | `""` | Branch that the release pull request targets. Empty uses the default branch. |
 | `dedup-merge-commits` | no | `true` | Drop merge-commit duplicates from the release notes (the `CHANGELOG.md` files and the body of the release pull request). `false` keeps the notes as release-please writes them. |
+| `check-blocked-releases` | no | `true` | Fail before release-please runs when a merged release pull request waits for its release and a workflow file changed on the target branch since its merge commit. `false` turns the guard off. |
 | `app-client-id` | unless `dry-run` | variable `RELEASE_PLEASE_APP_CLIENT_ID` (reusable workflow only) | Client id of the GitHub App. |
 | `dry-run` | no | `false` | Check the inputs, the configuration and the manifest only. |
 | `timeout-minutes` | no | `10` | Timeout of the job, in minutes (reusable workflow only). |

@@ -1,0 +1,64 @@
+# php-library-ci-check
+
+The small decisions of the `php-library-ci` workflow, as a script with unit tests instead of inline shell: it plans the PHP version matrix (`plan`), tells a docs-only pull request (`changes`) and gates the results of the required jobs (`gate`). Publishes and deletes nothing.
+
+A composite action, `php-library-ci-check/action.yml`: it runs as a step of a job of the caller. It exists because a reusable workflow cannot reach a script of this repository, but a composite action can (`github.action_path`).
+
+## What it does
+
+- `mode: plan` validates `php-versions` (and `php-versions-highest` when set) as a JSON array of distinct `<major>.<minor>` strings, requires `static-checks-php` to be one of `php-versions` (otherwise no job would run the static checks), and prints `php-versions`, `php-versions-highest` (default: the checks versions) and `lowest-php-version`.
+- `mode: changes` sets `docs-only` to `true` when the event is a `pull_request`, `docs-only-paths` is not empty, at least one file changed and every changed file matches one pattern; otherwise `false` (a dry run included). The files are `git diff --name-only origin/<base-ref>...HEAD` of the checkout, which needs `fetch-depth: 0`. Patterns are globs relative to the root: `*` and `?` stay inside one path segment, `**` stands for any number of directories (`**/*.md` matches `README.md` and `docs/a/b.md`, `docs/**` everything under `docs/`). A pattern made only of wildcards is refused, because it would skip every check. The workflow skips its heavy jobs on a docs-only pull request and marks them disabled for the gate, so the skip is accepted only because this step said docs-only.
+- `mode: gate` reads one `<job>:<result>:<enabled>` line per job from `jobs`. A job passes when its result is `success`, or `skipped` while it is not enabled. A job that was skipped although it is enabled, and any `failure`, `cancelled` or unknown result, fails the step. The report goes to the log and the job summary.
+
+## What it deletes
+
+Nothing. It writes only the step outputs and the job summary.
+
+## Inputs
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `mode` | required | `plan`, `changes` or `gate`. |
+| `php-versions` | empty | Mode `plan`: PHP versions of the checks job, JSON array of strings. |
+| `php-versions-highest` | empty | Mode `plan`: PHP versions of the highest-dependencies job; empty uses `php-versions`. |
+| `static-checks-php` | empty | Mode `plan`: the version that runs the static checks. |
+| `docs-only-paths` | empty | Mode `changes`: documentation glob patterns, separated by commas or new lines. Empty means never docs-only. |
+| `event-name` | empty | Mode `changes`: the event of the run; only `pull_request` can be docs-only. |
+| `base-ref` | empty | Mode `changes`: base branch of the pull request. |
+| `dry-run` | `false` | Mode `changes`: `true` reads no git history and gives `false`. |
+| `jobs` | empty | Mode `gate`: one `<job>:<result>:<enabled>` line per required job. |
+
+## Outputs
+
+| Output | Meaning |
+| --- | --- |
+| `php-versions` | Mode `plan`: the checks versions, compact JSON. |
+| `php-versions-highest` | Mode `plan`: the highest-dependencies versions, compact JSON. |
+| `lowest-php-version` | Mode `plan`: the lowest of `php-versions`. |
+| `docs-only` | Mode `changes`: `true` or `false`. |
+
+## Example
+
+```yaml
+  ci-required:
+    if: ${{ always() }}
+    needs: [checks, lowest]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: <owner>/actions/php-library-ci-check@<sha40> # php-library-ci-check-vX.Y.Z
+        with:
+          mode: gate
+          jobs: |
+            checks:${{ needs.checks.result }}:true
+            lowest:${{ needs.lowest.result }}:${{ inputs.lowest }}
+```
+
+## Variables and secrets
+
+None. The component reads no variable and no secret.
+
+## Permissions
+
+None needed beyond what the calling job has; the component reads no repository content.

@@ -26,6 +26,10 @@ readonly WORKFLOW_DIR=".github/workflows"
 readonly COMPONENT_NAME_RE='^(google-cloud|cloudflare|aws|github|docker|go|node|php|wp|moodle)-[a-z0-9]+(-[a-z0-9]+)*-(check|build|package|release|publish|deploy|sync|dispatch|lint|scan|setup)$'
 # Wrappers of well-known tools keep the tool name (README, Naming convention).
 readonly WRAPPER_NAMES=" release-please "
+# Family CI pipeline workflows (AGENTS.md, "Rules for every workflow and
+# action"): <workflow>:<component that owns it>. The workflow has no
+# directory of its own; its folder, fixture and dry-run job are the owner's.
+readonly FAMILY_WORKFLOWS=" php-library-ci:php-library-check "
 # Lines that hold an expression: "${{ ... }}" or an "if:" key.
 readonly EXPRESSION_LINE_RE='\$\{\{|^[[:space:]]*(-[[:space:]]+)?if:'
 # "vars" or "secrets" not followed by ".<name>": index, bulk or argument use.
@@ -95,6 +99,25 @@ component_of() {
   esac
 }
 
+# Prints the component that owns the folder, fixtures and release of the
+# workflow named $1: the owner of a family CI pipeline workflow, else the
+# workflow name itself.
+owner_of() {
+  local entry
+  for entry in $FAMILY_WORKFLOWS; do
+    if [[ "${entry%%:*}" == "$1" ]]; then
+      printf '%s\n' "${entry#*:}"
+      return
+    fi
+  done
+  printf '%s\n' "$1"
+}
+
+# True when $1 is the name of a family CI pipeline workflow.
+is_family_workflow() {
+  [[ "$FAMILY_WORKFLOWS" == *" $1:"* ]]
+}
+
 # Item 13: no maintainer organization name in a component path, neither in
 # the file names nor in the file contents.
 check_organization_name() {
@@ -114,6 +137,7 @@ check_organization_name() {
 check_component_name() {
   local path="$1" name="$2"
   [[ "$WRAPPER_NAMES" == *" $name "* ]] && return 0
+  is_family_workflow "$name" && return 0
   [[ "$name" =~ $COMPONENT_NAME_RE ]] && return 0
   report "$path" 1 "component name ${name} does not follow {scope}-{object}-{verb} (README, Naming convention)"
 }
@@ -416,7 +440,7 @@ FNR == NR {
 }
 END {
   close_step()
-  if (!calls) exit
+  if (!calls || keys_only) exit
   for (k in workflow_input) {
     if (index(exempt, " " k " ") || index(exempt, " " component ":" k " ")) continue
     if (!(k in passed)) err(workflow_input[k], "input " k " of the reusable workflow is not passed to " target)
@@ -429,14 +453,34 @@ END {
 readonly WORKFLOW_ONLY_INPUTS=" timeout-minutes runner cloudflare-r2-docs-publish:artifact-name cloudflare-workers-deploy:github-environment cloudflare-r2-reference-publish:ref cloudflare-r2-reference-publish:node-version-file cloudflare-r2-reference-publish:bucket cloudflare-r2-reference-publish:write-manifest cloudflare-r2-reference-publish:dry-run "
 
 check_component_wiring() {
-  local file component action file_name line message
+  local file component action file_name line message called
   for file in "$@"; do
     component="$(component_of "$file")"
     action=""
     for action in "$component/action.yml" "$component/action.yaml"; do
       [[ -f "$action" ]] && break
     done
-    [[ -f "$action" ]] || continue
+    if [[ ! -f "$action" ]]; then
+      # A family CI pipeline workflow composes several components: check the
+      # with: keys of each "uses: \$/<component>" step against that
+      # component's inputs. It declares inputs of its own, so the check that
+      # every input is passed does not apply (keys_only).
+      is_family_workflow "$component" || continue
+      while IFS= read -r called; do
+        for action in "$called/action.yml" "$called/action.yaml"; do
+          [[ -f "$action" ]] && break
+        done
+        [[ -f "$action" ]] || {
+          report "$file" 1 "workflow calls \$/${called}, which is not a component of this repository"
+          continue
+        }
+        while IFS=$'\t' read -r file_name line message; do
+          report "$file_name" "$line" "$message"
+        done < <(awk -v target="\$/${called}" -v component="$component" -v action_file="$action" -v exempt="" -v keys_only=1 \
+          "$WIRING_AWK" "$action" "$file")
+      done < <(grep -o -E 'uses:[[:space:]]*\$/[a-z0-9-]+' "$file" | sed 's|^.*\$/||' | sort -u || true)
+      continue
+    fi
     while IFS=$'\t' read -r file_name line message; do
       report "$file_name" "$line" "$message"
     done < <(awk -v target="\$/${component}" -v component="$component" -v action_file="$action" -v exempt="$WORKFLOW_ONLY_INPUTS" \
@@ -509,7 +553,7 @@ END { close_job() }
 
 check_dry_run_gate() {
   local -a workflows=("$@") ci_jobs=() gate_needs=()
-  local file component decl_line decl_type kind name line uses dry entry job found
+  local file component owner decl_line decl_type kind name line uses dry entry job found
   if [[ ! -f "$CI_WORKFLOW" ]]; then
     report "$CI_WORKFLOW" 1 "${CI_WORKFLOW} is missing; every component needs a dry-run job there"
     return
@@ -529,8 +573,9 @@ check_dry_run_gate() {
     elif [[ "$decl_type" != boolean ]]; then
       report "$file" "$decl_line" "dry-run input of ${component} must be type: boolean"
     fi
-    if ! find "$component/tests/fixtures" -type f -print -quit 2>/dev/null | grep -q .; then
-      report "$file" 1 "component ${component} has no dry-run fixture; add one under ${component}/tests/fixtures/"
+    owner="$(owner_of "$component")"
+    if ! find "$owner/tests/fixtures" -type f -print -quit 2>/dev/null | grep -q .; then
+      report "$file" 1 "component ${component} has no dry-run fixture; add one under ${owner}/tests/fixtures/"
     fi
 
     job=""

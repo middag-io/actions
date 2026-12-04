@@ -1,0 +1,23 @@
+{
+    "packages": [
+        {
+            "name": "psr/log",
+            "version": "3.0.2",
+            "autoload": {
+                "psr-4": {
+                    "Psr\\Log\\": "src/"
+                }
+            }
+        },
+        {
+            "name": "acme-io/licensing",
+            "version": "1.0.0",
+            "autoload": {
+                "psr-4": {
+                    "Acme\\Licensing\\": "src/"
+                }
+            }
+        }
+    ],
+    "packages-dev": []
+}

@@ -1,0 +1,10 @@
+{
+    "name": "acme/dev-tools-in-require",
+    "require": {
+        "psr/log": "^3.0",
+        "acme-io/dev-tools": "^1.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11"
+    }
+}

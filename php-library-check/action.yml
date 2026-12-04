@@ -10,7 +10,8 @@ description: >-
   dependency versions), audits its dependencies, checks the major version of
   named packages, and runs composer validate, the PSR-4 autoload check, the
   lint, PHPStan, PHP-CS-Fixer and Rector scripts (static checks) and the
-  test script that the caller names. Publishes nothing.
+  test script that the caller names. With bc-check, also reports (or, against a
+  stable baseline, blocks) the breaking changes of @api symbols. Publishes nothing.
 
 inputs:
   path:
@@ -119,6 +120,29 @@ inputs:
     description: Composer credentials as a JSON object in the COMPOSER_AUTH format, passed from a secret, for private dependencies. Empty means public dependencies only.
     required: false
     default: ""
+  bc-check:
+    description: >-
+      Compare the library with a baseline tag and report the breaking changes of
+      symbols tagged @api (roave/backward-compatibility-check, installed in a
+      temporary directory), true or false. The checkout needs the git tags
+      (fetch-depth: 0 or fetch the tags).
+    required: false
+    default: "false"
+  bc-baseline:
+    description: >-
+      Tag (or ref) to compare with. Empty reads the latest published tag of the
+      library from the git tags (the latest stable tag, else the latest
+      pre-release tag). Needs bc-check true.
+    required: false
+    default: ""
+  bc-mode:
+    description: >-
+      auto, report or block. auto reports while the baseline is a pre-release
+      (the job does not fail on a break) and blocks once it is a stable
+      release (any @api break fails the job). A failure of the tool fails the
+      job in every mode. Needs bc-check true when not auto.
+    required: false
+    default: auto
   dry-run:
     description: Validate the inputs and print the planned commands only; no PHP set-up, no install, no audit, no check (true or false).
     required: false
@@ -146,6 +170,18 @@ outputs:
   tool-cache-paths:
     description: JSON array of the tool cache paths, relative to the checkout, restored and saved or planned; [] when no tool cache.
     value: ${{ steps.plan.outputs.tool-cache-paths }}
+  bc-report:
+    description: Path of the markdown report of the @api BC check (also written to the job summary); empty without bc-check or in a dry run.
+    value: ${{ steps.bc.outputs.bc-report }}
+  bc-baseline:
+    description: The baseline tag that the BC check compared with; empty without bc-check or in a dry run.
+    value: ${{ steps.bc.outputs.bc-baseline }}
+  bc-mode:
+    description: report or block, the mode that the BC check ran in; empty without bc-check or in a dry run.
+    value: ${{ steps.bc.outputs.bc-mode }}
+  bc-breaks:
+    description: Number of @api breaking changes found; empty without bc-check or in a dry run.
+    value: ${{ steps.bc.outputs.bc-breaks }}
 
 runs:
   using: composite
@@ -194,6 +230,21 @@ runs:
           --dry-run="$DRY_RUN" \
           --plan-file="$plan_file" \
           --github-output="$GITHUB_OUTPUT"
+
+    # Validates the BC inputs; a dry run prints what the check would do.
+    - name: Plan the backward-compatibility check
+      shell: bash
+      env:
+        BC_CHECK: ${{ inputs.bc-check }}
+        BC_BASELINE: ${{ inputs.bc-baseline }}
+        BC_MODE: ${{ inputs.bc-mode }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/bc.py" plan \
+          --bc-check="$BC_CHECK" \
+          --bc-baseline="$BC_BASELINE" \
+          --bc-mode="$BC_MODE" \
+          --dry-run="$DRY_RUN"
 
     # php-composer-setup comes from the same repository and commit as this
     # action. It validates its own inputs, sets up PHP and Composer, writes
@@ -255,6 +306,29 @@ runs:
         path: ${{ steps.plan.outputs.tool-cache-path-lines }}
         key: ${{ steps.tool-cache.outputs.key }}
         restore-keys: ${{ steps.tool-cache.outputs.restore-keys }}
+
+    # Before the checks, so that the report exists even when a later check
+    # fails. Report mode never fails on a break; block mode does; a failure of
+    # the tool fails the job in both modes. Roave is installed under
+    # RUNNER_TEMP, not in the vendor directory of the library.
+    - name: Check the backward compatibility of the @api symbols
+      id: bc
+      if: ${{ inputs.dry-run != 'true' && inputs.bc-check == 'true' }}
+      shell: bash
+      env:
+        BC_CHECK: ${{ inputs.bc-check }}
+        BC_BASELINE: ${{ inputs.bc-baseline }}
+        BC_MODE: ${{ inputs.bc-mode }}
+        LIBRARY_PATH: ${{ inputs.path }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/bc.py" run \
+          --bc-check="$BC_CHECK" \
+          --bc-baseline="$BC_BASELINE" \
+          --bc-mode="$BC_MODE" \
+          --repo="$GITHUB_WORKSPACE/$LIBRARY_PATH" \
+          --work-dir="$RUNNER_TEMP/php-library-check-bc" \
+          --summary-file="$GITHUB_STEP_SUMMARY" \
+          --github-output="$GITHUB_OUTPUT"
 
     - name: Run the library checks
       if: ${{ inputs.dry-run != 'true' }}

@@ -1,0 +1,88 @@
+{
+  "name": "acme-io/wp-boilerplate",
+  "description": "ACME's reference architecture for a WordPress plugin — composes the OSS framework/wordpress/ui libraries end to end.",
+  "license": "Apache-2.0",
+  "type": "wordpress-plugin",
+  "authors": [
+    {
+      "name": "ACME",
+      "email": "opensource@acme.io"
+    }
+  ],
+  "keywords": [
+    "wordpress",
+    "plugin",
+    "boilerplate",
+    "acme"
+  ],
+  "homepage": "https://github.com/acme-io/wp-plugin-acme-boilerplate",
+  "support": {
+    "issues": "https://github.com/acme-io/wp-plugin-acme-boilerplate/issues",
+    "source": "https://github.com/acme-io/wp-plugin-acme-boilerplate"
+  },
+  "require": {
+    "php": "^8.3",
+    "composer/installers": "^2.3",
+    "acme-io/framework": "^2.0.0-rc.4",
+    "acme-io/wordpress": "^2.0.0-rc.2"
+  },
+  "require-dev": {
+    "brain/monkey": "^2.6",
+    "friendsofphp/php-cs-fixer": "^3.95",
+    "php-stubs/wordpress-stubs": "^6.8",
+    "phpstan/phpstan": "^2.1",
+    "phpunit/phpunit": "^11",
+    "rector/rector": "^2.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "Acme\\WpBoilerplate\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Acme\\WpBoilerplate\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "installer-name": "acme-boilerplate",
+    "_comment:vendor-isolation": "This OSS reference does NOT prefix its vendor tree. Prefixing Symfony DI alone is incoherent because acme-io/framework exposes Symfony DI types in its public API (BootstrapInterface::configure(ContainerBuilder)) and is not prefixed alongside it. A production plugin that must coexist with other plugins bundling a different framework/Symfony scopes the WHOLE graph (acme-io/framework + Symfony + PSR) with PHP-Scoper at build time — see README 'Vendor isolation'. That is a product-build concern, deliberately not demonstrated here to keep the reference coherent."
+  },
+  "config": {
+    "allow-plugins": {
+      "composer/installers": true
+    },
+    "optimize-autoloader": true,
+    "sort-packages": true,
+    "preferred-install": "dist",
+    "platform": {
+      "php": "8.3.0"
+    }
+  },
+  "scripts": {
+    "post-create-project-cmd": ["@php bin/init.php"],
+    "init-plugin": "@php bin/init.php",
+    "check:style": "php-cs-fixer fix --dry-run --diff",
+    "check:rector": "rector process --dry-run",
+    "check:stan": "phpstan analyse --configuration=.phpstan.neon",
+    "check": [
+      "@check:style",
+      "@check:rector",
+      "@check:stan"
+    ],
+    "fix:style": "php-cs-fixer fix",
+    "fix:rector": "rector process",
+    "fix": [
+      "@fix:rector",
+      "@fix:style"
+    ],
+    "test": "phpunit",
+    "i18n:pot": "wp i18n make-pot . languages/acme-boilerplate.pot --domain=acme-boilerplate --exclude=vendor,node_modules,tests,ui/src --skip-js",
+    "dist:build": [
+      "@check",
+      "@test"
+    ]
+  },
+  "minimum-stability": "RC",
+  "prefer-stable": true
+}

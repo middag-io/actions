@@ -1,0 +1,6 @@
+{
+    "name": "acme/lock-only",
+    "require": {
+        "psr/log": "^3.0"
+    }
+}

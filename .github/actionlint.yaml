@@ -20,6 +20,12 @@ paths:
   .github/workflows/cloudflare-workers-deploy.yml:
     ignore:
       - 'specifying action "\$/cloudflare-workers-deploy" in invalid format because ref is missing'
+  .github/workflows/php-library-ci.yml:
+    ignore:
+      - 'specifying action "\$/php-library-check" in invalid format because ref is missing'
+      - 'specifying action "\$/php-oss-purity-check" in invalid format because ref is missing'
+      - 'specifying action "\$/github-release-tag-pending-check" in invalid format because ref is missing'
+      - 'specifying action "\$/php-library-ci-check" in invalid format because ref is missing'
   .github/workflows/release-please.yml:
     ignore:
       - 'specifying action "\$/release-please" in invalid format because ref is missing'

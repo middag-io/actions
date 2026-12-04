@@ -341,6 +341,27 @@ jobs:
       bucket: example-bucket
       dry-run: true
 
+  # Calls the reusable workflow php-library-ci (a family CI pipeline of the
+  # php-library-check component) by a relative path on the fixture library,
+  # with every optional job enabled. A dry run: no PHP set-up, no install,
+  # no check, no scan, no secret.
+  # zizmor self-repository: "./" is the documented form of this test job; in
+  # a job of this repository it resolves to the same commit as "$/".
+  dry-run-php-library-check:
+    name: dry-run-php-library-check
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.components), 'php-library-check') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/php-library-ci.yml # zizmor: ignore[self-repository]
+    with:
+      path: php-library-check/tests/fixtures/basic
+      full-matrix: true
+      composer-scripts: check:schemas
+      allowed-packages: psr/*
+      bc-check: true
+      dry-run: true
+
   # Checks the outputs of every dry run in one job: one runner instead of
   # one per dry run. Each step runs only when its dry run succeeded; a
   # failed or cancelled dry run fails ci-gate by itself. The job is skipped
@@ -355,6 +376,7 @@ jobs:
       - dry-run-cloudflare-r2-docs-publish
       - dry-run-cloudflare-r2-reference-publish-php
       - dry-run-cloudflare-r2-reference-publish-typedoc
+      - dry-run-php-library-check
       - changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.components != '[]' }}
     runs-on: ubuntu-24.04
@@ -489,6 +511,25 @@ jobs:
             exit 1
           fi
 
+      # The dry run plans the full matrix (php-versions-full), reports no BC
+      # breaks (nothing ran) and skips the pending-release check: in a dry run
+      # it reports only. release-tag-result is "skip" only because this job
+      # runs on pull_request events (dry-run jobs never run on a push): on any
+      # other event the release-tag-pending job is skipped and the output is
+      # empty.
+      - name: php-library-check / Check the php-library-ci dry-run outputs
+        if: ${{ !cancelled() && needs.dry-run-php-library-check.result == 'success' }}
+        env:
+          PHP_VERSIONS: ${{ needs.dry-run-php-library-check.outputs.php-versions }}
+          BC_BREAKS: ${{ needs.dry-run-php-library-check.outputs.bc-breaks }}
+          RELEASE_TAG_RESULT: ${{ needs.dry-run-php-library-check.outputs.release-tag-result }}
+        run: |
+          echo "php-versions=$PHP_VERSIONS bc-breaks=$BC_BREAKS release-tag-result=$RELEASE_TAG_RESULT"
+          if [ "$PHP_VERSIONS" != '["8.3","8.4","8.5"]' ] || [ -n "$BC_BREAKS" ] || [ "$RELEASE_TAG_RESULT" != "skip" ]; then
+            echo '::error::dry-run outputs differ: expected php-versions=["8.3","8.4","8.5"], no bc-breaks and release-tag-result=skip'
+            exit 1
+          fi
+
   ci-gate:
     name: ci-gate
     needs:
@@ -502,6 +543,7 @@ jobs:
       - dry-run-cloudflare-r2-docs-publish
       - dry-run-cloudflare-r2-reference-publish-php
       - dry-run-cloudflare-r2-reference-publish-typedoc
+      - dry-run-php-library-check
       - dry-run-checks
     if: ${{ always() }}
     runs-on: ubuntu-24.04

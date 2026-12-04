@@ -1,0 +1,14 @@
+{
+    "packages": [
+        {
+            "name": "psr/log",
+            "version": "3.0.2",
+            "autoload": {
+                "psr-4": {
+                    "Psr\\Log\\": "src/"
+                }
+            }
+        }
+    ],
+    "packages-dev": []
+}

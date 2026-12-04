@@ -9,6 +9,10 @@
 # request title and every file of the pull request, so one file under
 # `<component>/` in the same pull request is enough.
 #
+# A family CI pipeline workflow (php-library-ci.yml) has no folder of its own:
+# it must change a file under the folder of the component that owns it
+# (FAMILY_WORKFLOWS below, the table of check-genericity.sh).
+#
 # Usage: check-component-paths.sh <base-ref> [<head-ref>]
 #
 # Compares <base-ref> with <head-ref> (default HEAD). A component is a
@@ -23,6 +27,7 @@ fi
 readonly BASE="$1"
 readonly HEAD="${2:-HEAD}"
 readonly WORKFLOW_DIR=".github/workflows"
+readonly FAMILY_WORKFLOWS=" php-library-ci:php-library-check "
 status=0
 
 changed="$(git diff --name-only --no-renames "$BASE" "$HEAD" --)"
@@ -52,6 +57,11 @@ while IFS= read -r file; do
     *.yaml) name="${name%.yaml}" ;;
     *) continue ;;
   esac
+  if [[ "$FAMILY_WORKFLOWS" == *" $name:"* ]]; then
+    owner="${FAMILY_WORKFLOWS#*" $name:"}"
+    owner="${owner%% *}"
+    name="$owner"
+  fi
   is_component "$name" || continue
   if ! folder_changed "$name"; then
     printf '::error file=%s::%s changes without a change under %s/; release-please releases a component only from its folder, so change a file there in the same pull request (for example the README of the component)\n' \

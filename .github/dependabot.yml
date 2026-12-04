@@ -12,6 +12,7 @@ updates:
       - /cloudflare-workers-deploy
       - /github-release-date-check
       - /github-release-major-check
+      - /github-release-tag-pending-check
       - /go-module-scan
       - /moodle-host-check
       - /moodle-plugin-check
@@ -20,6 +21,8 @@ updates:
       - /php-composer-scan
       - /php-composer-setup
       - /php-library-check
+      - /php-library-ci-check
+      - /php-oss-purity-check
       - /php-version-family-check
       - /release-please
       - /wp-plugin-check
