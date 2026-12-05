@@ -359,6 +359,7 @@ jobs:
       full-matrix: true
       composer-scripts: check:schemas
       allowed-packages: psr/*
+      audit-blocking-severities: critical,high
       bc-check: true
       dry-run: true
 

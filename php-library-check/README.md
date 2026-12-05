@@ -331,6 +331,7 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `release-tag-guard` | `true` | Run `release-tag-pending` on a pull request. A library without a release-please manifest sets it `false`. |
 | `release-manifest-file` | `.release-please-manifest.json` | Path of the release-please manifest, relative to the checkout root, for `release-tag-pending`. A library that keeps it elsewhere sets this instead of turning the guard off. |
 | `release-config-file` | `release-please-config.json` | Path of the release-please configuration, relative to the checkout root, for `release-tag-pending`. |
+| `audit-blocking-severities` | `critical` | Severities that fail the dependency audit of `checks`, `lowest` and `highest`, as in the action (`critical,high` blocks on high advisories too). `bc-report` keeps the action default: it is a report, not a gate, and `ci-required` does not need it. |
 | `timeout-minutes` | `30` | Timeout of each check job. |
 | `dry-run` | `false` | Validate and plan every job only: no PHP set-up, no install, no check, no scan, no secret. |
 

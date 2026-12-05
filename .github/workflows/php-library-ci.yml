@@ -139,6 +139,11 @@ on:
         type: string
         required: false
         default: release-please-config.json
+      audit-blocking-severities:
+        description: Severities of a dependency advisory that fail the audit of checks, lowest and highest, separated by commas (critical, high, medium, low); lower severities are only reported. bc-report keeps the default, because it is a report and not a gate.
+        type: string
+        required: false
+        default: critical
       timeout-minutes:
         description: Timeout of each check job, in minutes.
         type: number
@@ -262,6 +267,7 @@ jobs:
           test-script: ${{ inputs.test-script }}
           expect-majors: ${{ inputs.expect-majors }}
           tool-cache-paths: ${{ inputs.tool-cache-paths }}
+          audit-blocking-severities: ${{ inputs.audit-blocking-severities }}
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
@@ -293,6 +299,7 @@ jobs:
           static-checks: "false"
           test-script: ${{ inputs.test-script }}
           dependency-versions: lowest
+          audit-blocking-severities: ${{ inputs.audit-blocking-severities }}
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
@@ -331,6 +338,7 @@ jobs:
           expect-majors: ${{ inputs.expect-majors }}
           dependency-versions: highest
           unset-platform-php: "true"
+          audit-blocking-severities: ${{ inputs.audit-blocking-severities }}
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
