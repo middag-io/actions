@@ -210,6 +210,17 @@ class PhpLibraryCiTest(unittest.TestCase):
         conditions = [line for line in self.jobs["purity"] if line.startswith("    if:")]
         self.assertEqual(conditions, ["    if: ${{ inputs.purity }}"])
 
+    def test_the_audit_severities_reach_the_gating_jobs_and_default_to_critical(self):
+        block = self.input_block("audit-blocking-severities")
+        self.assertIn("type: string", block)
+        self.assertIn("default: critical", block)
+        line = "          audit-blocking-severities: ${{ inputs.audit-blocking-severities }}"
+        for job in ("checks", "lowest", "highest"):
+            self.assertIn(line, self.jobs[job], job)
+        # bc-report is a report, not a gate: it keeps the default of the action
+        for component, keys in composed_steps(self.jobs["bc-report"]):
+            self.assertNotIn("audit-blocking-severities", keys)
+
     def test_the_heavy_jobs_skip_a_docs_only_pull_request(self):
         for job in ("checks", "lowest", "highest"):
             body = "\n".join(self.jobs[job])
