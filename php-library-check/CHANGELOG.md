@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/middag-io/actions/compare/php-library-check-v1.6.0...php-library-check-v1.7.0) (2026-12-05)
+
+
+### Features
+
+* **php-library-check:** expose audit-blocking-severities in the php-library-ci workflow ([fab24f4](https://github.com/middag-io/actions/commit/fab24f4ded9ca9183ba0cb7ad8bdafc916653dfe))
+
 ## [1.6.0](https://github.com/middag-io/actions/compare/php-library-check-v1.5.0...php-library-check-v1.6.0) (2026-12-04)
 
 
