@@ -41,6 +41,28 @@ KEY_RE = re.compile(r"^      ([a-z-]+):\s*(.*)$")
 INPUT_RE = re.compile(r"^  ([a-z-]+):$")
 
 
+def upload_paths(step_name):
+    """The path lines of the with: of a step, a single value or a "|" block."""
+    with open(ACTION, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    start = lines.index(f"    - name: {step_name}")
+    for index in range(start + 1, len(lines)):
+        if STEP_RE.match(lines[index]):
+            break
+        match = re.match(r"^        path: (.*)$", lines[index])
+        if not match:
+            continue
+        if match.group(1) != "|":
+            return [match.group(1)]
+        block = []
+        for line in lines[index + 1:]:
+            if not line.startswith("          "):
+                break
+            block.append(line.strip())
+        return block
+    return []
+
+
 def read_steps(path):
     """Returns {step name: {key: first-line value, "env": {name: value}, "with": {key: value}}}."""
     steps, step, key = {}, None, None
@@ -58,7 +80,7 @@ def read_steps(path):
                 key = match.group(1)
                 if key not in ("env", "with"):
                     step[key] = match.group(2)
-            elif key in ("env", "with") and line.startswith("        "):
+            elif key in ("env", "with") and line.startswith("        ") and not line.startswith("          "):
                 name, value = line.strip().split(":", 1)
                 step[key][name] = value.strip()
     return steps
@@ -294,17 +316,27 @@ class ActionWiringTest(unittest.TestCase):
         self.assertLess(names.index(TAINT_STEP), names.index(TAINT_UPLOAD_STEP))
 
     def test_reports_are_uploaded_by_a_pinned_action_even_after_a_failed_gate(self):
-        for name, step_id, output, artifact in (
-            (MUTATION_UPLOAD_STEP, "mutation", "mutation-report", "php-library-check-mutation"),
-            (TAINT_UPLOAD_STEP, "taint", "taint-report", "php-library-check-taint"),
+        for name, step_id, output, artifact, files in (
+            (MUTATION_UPLOAD_STEP, "mutation", "mutation-report", "php-library-check-mutation",
+             ("infection.json", "survivors.txt")),
+            (TAINT_UPLOAD_STEP, "taint", "taint-report", "php-library-check-taint", ("psalm-taint.sarif",)),
         ):
             with self.subTest(step=name):
                 step = self.steps[name]
                 self.assertRegex(step["uses"], r"^actions/upload-artifact@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
                 self.assertEqual(step["if"], f"${{{{ !cancelled() && steps.{step_id}.outputs.{output} != '' }}}}")
                 self.assertEqual(step["with"]["name"], artifact)
-                self.assertEqual(step["with"]["path"], f"${{{{ steps.{step_id}.outputs.{output} }}}}")
                 self.assertEqual(step["with"]["overwrite"], "true")
+                # Only the named files of the report directory, never the directory itself.
+                self.assertEqual(upload_paths(name), [f"${{{{ steps.{step_id}.outputs.{output} }}}}/{file}" for file in files])
+
+    def test_the_scripts_write_the_uploaded_files(self):
+        with open(os.path.join(COMPONENT, "scripts", "mutation.py"), encoding="utf-8") as handle:
+            mutation = handle.read()
+        with open(os.path.join(COMPONENT, "scripts", "taint.py"), encoding="utf-8") as handle:
+            taint = handle.read()
+        self.assertIn('report_dir / "infection.json", report_dir / "survivors.txt"', mutation)
+        self.assertIn('sarif = report_dir / "psalm-taint.sarif"', taint)
 
     def test_mutation_and_taint_outputs_come_from_their_steps(self):
         with open(ACTION, encoding="utf-8") as handle:
