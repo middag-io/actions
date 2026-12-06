@@ -359,6 +359,16 @@ jobs:
       full-matrix: true
       composer-scripts: check:schemas
       allowed-packages: psr/*
+      allowed-namespaces: |
+        Host\Api
+        host_*
+      purity-install: true
+      purity-red-fixture: php-library-check/tests/fixtures/basic
+      purity-red-fixture-violations: 2
+      expect-majors-highest: psr/log:3
+      expect-majors-lowest: psr/log:1
+      update-with-highest: psr/log:^3.0
+      highest-full-matrix-only: false
       audit-blocking-severities: critical,high
       bc-check: true
       mutation: true

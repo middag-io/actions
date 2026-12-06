@@ -10,9 +10,10 @@
 # inputs, the two-level matrix and a caller example.
 #
 # Required check: ci-required. It needs plan, changes, checks, lowest, highest,
-# purity, mutation, taint and release-tag-pending, and never bc-report (a
-# report, not a gate). A job that an input disables is skipped and accepted:
-# lowest, highest, purity, mutation and taint by their inputs, and checks,
+# purity, purity-red-fixture, mutation, taint and release-tag-pending, and
+# never bc-report (a report, not a gate). A job that an input disables is
+# skipped and accepted: lowest, highest, purity, purity-red-fixture, mutation
+# and taint by their inputs, and checks,
 # lowest, highest, mutation and taint on a docs-only pull request (the
 # changes job said so). Any other skipped, failed or cancelled
 # job fails ci-required. The purity job runs by default and fails when
@@ -47,7 +48,7 @@ on:
         required: false
         default: '["8.3","8.4","8.5"]'
       php-versions-highest:
-        description: PHP versions of the highest-dependencies job (full-matrix true), as a JSON array of strings. Empty uses the versions of the checks job.
+        description: PHP versions of the highest-dependencies job, as a JSON array of strings. Empty uses the versions of the checks job.
         type: string
         required: false
         default: ""
@@ -71,6 +72,11 @@ on:
         type: boolean
         required: false
         default: false
+      highest-full-matrix-only:
+        description: Run the highest-dependencies job only with full-matrix true. Set false to run it on every run, pull requests included.
+        type: boolean
+        required: false
+        default: true
       composer-scripts:
         description: More Composer scripts to run after the static checks, separated by commas or new lines.
         type: string
@@ -82,7 +88,22 @@ on:
         required: false
         default: test
       expect-majors:
-        description: Installed packages and the version each must have in the checks and highest jobs, as <vendor>/<package>:<major> or <vendor>/<package>:<major>.<minor>, separated by commas or new lines.
+        description: Installed packages and the version each must have in the checks job, and in the highest job when expect-majors-highest is empty, as <vendor>/<package>:<major> or <vendor>/<package>:<major>.<minor>, separated by commas or new lines.
+        type: string
+        required: false
+        default: ""
+      expect-majors-highest:
+        description: Installed packages and the version each must have in the highest job only, in the expect-majors format. Set, it replaces expect-majors there, so the checks job (which keeps the platform pin) does not read it. Empty keeps expect-majors.
+        type: string
+        required: false
+        default: ""
+      expect-majors-lowest:
+        description: Installed packages and the version each must have in the lowest job only, in the expect-majors format. Empty asserts nothing there.
+        type: string
+        required: false
+        default: ""
+      update-with-highest:
+        description: Temporary version constraints for the highest job, as in the update-with input of php-library-check (<vendor>/<package>:<constraint>, separated by commas or new lines), passed to composer update without editing composer.json. Empty adds none.
         type: string
         required: false
         default: ""
@@ -111,6 +132,26 @@ on:
         type: string
         required: false
         default: src, classes
+      allowed-namespaces:
+        description: Namespaces of a host API that is not a Composer package (Host\\Api, or a glob such as host_*), separated by commas or new lines, that the purity job allows in the PHP sources, as in php-oss-purity-check. Never widens the composer.json and composer.lock checks. Empty allows none.
+        type: string
+        required: false
+        default: ""
+      purity-install:
+        description: Resolve the dependencies with Composer (on static-checks-php, locked versions or the platform pin) before the purity job scans, so that a library without a committed composer.lock has its runtime packages checked too.
+        type: boolean
+        required: false
+        default: false
+      purity-red-fixture:
+        description: Directory of a fixture package, relative to the checkout, that must fail the purity check with the same allowlist. Set, the purity-red-fixture job proves that the gate still fails; it is required by ci-required. Empty skips the job.
+        type: string
+        required: false
+        default: ""
+      purity-red-fixture-violations:
+        description: Exact number of violations that the purity-red-fixture job expects on the fixture; 0 accepts any number from 1.
+        type: number
+        required: false
+        default: 0
       bc-check:
         description: Run the bc-report job, which reports the breaking changes of the @api symbols against a baseline tag. The job is never part of ci-required.
         type: boolean
@@ -338,17 +379,20 @@ jobs:
           php-extensions: ${{ inputs.php-extensions }}
           static-checks: "false"
           test-script: ${{ inputs.test-script }}
+          expect-majors: ${{ inputs.expect-majors-lowest }}
           dependency-versions: lowest
           audit-blocking-severities: ${{ inputs.audit-blocking-severities }}
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
   # The highest dependency versions for each PHP version, only in the full
-  # matrix. config.platform.php is unset so that the PHP version of the job
-  # constrains the resolution; expect-majors proves what Composer resolved.
+  # matrix unless highest-full-matrix-only is false. config.platform.php is
+  # unset so that the PHP version of the job constrains the resolution;
+  # expect-majors-highest (or expect-majors) proves what Composer resolved,
+  # and update-with-highest holds packages to a constraint.
   highest:
     name: highest dependencies (PHP ${{ matrix.php }})
-    if: ${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}
+    if: ${{ (inputs.full-matrix || !inputs.highest-full-matrix-only) && needs.changes.outputs.docs-only != 'true' }}
     needs: [plan, changes]
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -375,8 +419,9 @@ jobs:
           php-extensions: ${{ inputs.php-extensions }}
           static-checks: "false"
           test-script: ${{ inputs.test-script }}
-          expect-majors: ${{ inputs.expect-majors }}
+          expect-majors: ${{ inputs.expect-majors-highest != '' && inputs.expect-majors-highest || inputs.expect-majors }}
           dependency-versions: highest
+          update-with: ${{ inputs.update-with-highest }}
           unset-platform-php: "true"
           audit-blocking-severities: ${{ inputs.audit-blocking-severities }}
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
@@ -384,10 +429,50 @@ jobs:
 
   # Runs by default and fails when allowed-packages is empty, so a library
   # cannot lose the check by leaving the list out; purity: false is
-  # the explicit opt-out. Needs no PHP and no Composer.
+  # the explicit opt-out. Needs no PHP and no Composer, unless
+  # purity-install resolves the dependencies first.
   purity:
     name: purity
     if: ${{ inputs.purity }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-purity-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the dependencies
+        if: ${{ inputs.purity-install }}
+        uses: $/php-composer-setup
+        with:
+          php-version: ${{ inputs.static-checks-php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          working-directory: ${{ inputs.path }}
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+      - name: Check the OSS purity
+        uses: $/php-oss-purity-check
+        with:
+          path: ${{ inputs.path }}
+          allowed-packages: ${{ inputs.allowed-packages }}
+          allowed-namespaces: ${{ inputs.allowed-namespaces }}
+          source-directories: ${{ inputs.source-directories }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # Proves that the purity gate still fails: the same check, with the same
+  # allowlist, on a fixture package that must violate it. The step may fail;
+  # the next step requires that it failed with the expected number of
+  # violations. In a dry run the check only validates its inputs.
+  purity-red-fixture:
+    name: purity-red-fixture
+    if: ${{ inputs.purity && inputs.purity-red-fixture != '' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     permissions:
@@ -398,12 +483,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the OSS purity
+      - name: Check the OSS purity of the fixture
+        id: red
+        continue-on-error: true
         uses: $/php-oss-purity-check
         with:
-          path: ${{ inputs.path }}
+          path: ${{ inputs.purity-red-fixture }}
           allowed-packages: ${{ inputs.allowed-packages }}
+          allowed-namespaces: ${{ inputs.allowed-namespaces }}
           source-directories: ${{ inputs.source-directories }}
+          dry-run: ${{ inputs.dry-run }}
+
+      - name: Require the failure of the fixture
+        uses: $/php-library-ci-check
+        with:
+          mode: red-fixture
+          step-outcome: ${{ steps.red.outcome }}
+          violations: ${{ steps.red.outputs.violations }}
+          expected-violations: ${{ inputs.purity-red-fixture-violations }}
           dry-run: ${{ inputs.dry-run }}
 
   # Opt-in. Mutation testing of the lines that the pull request changes,
@@ -563,6 +660,7 @@ jobs:
       - lowest
       - highest
       - purity
+      - purity-red-fixture
       - mutation
       - taint
       - release-tag-pending
@@ -580,8 +678,9 @@ jobs:
             changes:${{ needs.changes.result }}:true
             checks:${{ needs.checks.result }}:${{ needs.changes.outputs.docs-only != 'true' }}
             lowest:${{ needs.lowest.result }}:${{ inputs.lowest && needs.changes.outputs.docs-only != 'true' }}
-            highest:${{ needs.highest.result }}:${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}
+            highest:${{ needs.highest.result }}:${{ (inputs.full-matrix || !inputs.highest-full-matrix-only) && needs.changes.outputs.docs-only != 'true' }}
             purity:${{ needs.purity.result }}:${{ inputs.purity }}
+            purity-red-fixture:${{ needs.purity-red-fixture.result }}:${{ inputs.purity && inputs.purity-red-fixture != '' }}
             mutation:${{ needs.mutation.result }}:${{ inputs.mutation && needs.changes.outputs.docs-only != 'true' }}
             taint:${{ needs.taint.result }}:${{ inputs.taint && needs.changes.outputs.docs-only != 'true' }}
             release-tag-pending:${{ needs.release-tag-pending.result }}:${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}

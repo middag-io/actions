@@ -347,17 +347,18 @@ The workflow has no folder of its own: it is versioned and released with `php-li
 | --- | --- | --- |
 | `plan` | always | `php-library-ci-check` in `plan` mode: checks the JSON lists of PHP versions and that `static-checks-php` is in the matrix; prints the lists the matrix jobs read. |
 | `checks` | not a docs-only pull request | One job per PHP version: install, audit, `expect-majors`, tests; the static checks only on `static-checks-php`. |
-| `lowest` | `lowest: true`, not a docs-only pull request | The lowest dependency versions, on the lowest PHP version of the matrix; tests only. |
-| `highest` | `full-matrix: true`, not a docs-only pull request | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset and `expect-majors` checked; tests only. |
+| `lowest` | `lowest: true`, not a docs-only pull request | The lowest dependency versions, on the lowest PHP version of the matrix, with `expect-majors-lowest` checked when set; tests only. |
+| `highest` | `full-matrix: true` (or `highest-full-matrix-only: false`), not a docs-only pull request | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset, `update-with-highest` passed to `composer update` and `expect-majors-highest` (or, when empty, `expect-majors`) checked; tests only. |
 | `changes` | always | `php-library-ci-check` in `changes` mode: `docs-only` is `true` on a pull request that changes only files that match `docs-only-paths`. Reads the git history only when `docs-only-paths` is set on a pull request. |
-| `purity` | `purity: true` (default) | `php-oss-purity-check`. With `allowed-packages` empty it fails and says so; only `purity: false` skips it. |
+| `purity` | `purity: true` (default) | `php-oss-purity-check`, with `allowed-packages` and `allowed-namespaces`. With `allowed-packages` empty it fails and says so; only `purity: false` skips it. With `purity-install: true` it resolves the dependencies first (`php-composer-setup` on `static-checks-php`), so the runtime packages of a library without a committed `composer.lock` are checked too. |
+| `purity-red-fixture` | `purity: true` and `purity-red-fixture` set | The same purity check on a fixture package that must fail, then `php-library-ci-check` in `red-fixture` mode: the job passes only when the check failed with violations (exactly `purity-red-fixture-violations` when that is not 0). Proves that the gate still fails. |
 | `mutation` | `mutation: true`, not a docs-only pull request | Infection on the lines that the pull request changes, against `origin/<base branch>`, on `static-checks-php` (see "Mutation testing"). On a push it reports "no diff" and passes. |
 | `taint` | `taint: true`, not a docs-only pull request | The Psalm taint analysis on `static-checks-php`; a taint flow fails it (see "Taint analysis"). |
 | `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. A report, not a gate. |
 | `release-tag-pending` | `release-tag-guard: true` on a `pull_request` | Fails a pull request that changes a workflow file while a release is pending. |
 | `ci-required` | always | The aggregator (`php-library-ci-check` in `gate` mode): the required check of the caller. |
 
-`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity`, `mutation`, `taint` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix`, `purity: false`, no `mutation`, no `taint`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest`, `highest`, `mutation` and `taint` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
+`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity`, `purity-red-fixture`, `mutation`, `taint` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix` with `highest-full-matrix-only: true`, `purity: false`, an empty `purity-red-fixture`, no `mutation`, no `taint`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest`, `highest`, `mutation` and `taint` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
 
 ### The two-level matrix
 
@@ -381,12 +382,20 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `php-extensions` | `mbstring, xml, curl, intl` | PHP extensions, separated by commas. |
 | `lowest` | `true` | Run the `lowest` job. |
 | `full-matrix` | `false` | Run the full matrix and the `highest` job. |
+| `highest-full-matrix-only` | `true` | Run `highest` only with `full-matrix: true`. Set `false` to run it on every run, pull requests included. |
 | `composer-scripts` | empty | More Composer scripts after the static checks. |
 | `test-script` | `test` | Composer script that runs the tests, in every job. |
-| `expect-majors` | empty | Installed packages and their version, checked in `checks` and `highest` (not in `lowest`: its lower bounds resolve older majors on purpose). |
+| `expect-majors` | empty | Installed packages and their version, checked in `checks`, and in `highest` while `expect-majors-highest` is empty (not in `lowest`: its lower bounds resolve older majors on purpose). |
+| `expect-majors-highest` | empty | The same format, checked in `highest` only. Set, it replaces `expect-majors` there, so `checks` (which keeps the platform pin) never reads a version only the highest resolution reaches. |
+| `expect-majors-lowest` | empty | The same format, checked in `lowest` only, to prove the major that the lower bounds resolve. |
+| `update-with-highest` | empty | Temporary constraints for `highest`, as the action's `update-with` (`<vendor>/<package>:<constraint>`), passed to `composer update` without editing `composer.json`. |
 | `tool-cache-paths` | empty | Cache paths of the static check tools (see "Tool caches"). |
 | `purity` | `true` | Run the `purity` job. With `true`, `allowed-packages` must be set, otherwise the job fails with a message that says so. Set `false` to opt out on purpose. |
 | `allowed-packages` | empty | Globs of the vendors and packages the library may depend on at runtime (`php-oss-purity-check`). Required while `purity` is `true`. |
+| `allowed-namespaces` | empty | Namespaces of a host API that is not a Composer package (`Host\Api`, or a glob such as `host_*`), allowed in the PHP sources by `purity` and `purity-red-fixture`. Never widens the `composer.json` and `composer.lock` checks. |
+| `purity-install` | `false` | Resolve the dependencies with Composer before `purity` scans (locked versions, or the platform pin without a lock). |
+| `purity-red-fixture` | empty | Directory of a fixture package, relative to the checkout, that must fail the purity check with the same allowlist. Set, the `purity-red-fixture` job runs and `ci-required` needs it. |
+| `purity-red-fixture-violations` | `0` | Exact number of violations the fixture must give; `0` accepts any number from 1. |
 | `docs-only-paths` | empty | Glob patterns of documentation files, separated by commas or new lines (`docs/**`, `**/*.md`). A pull request that changes only matching files skips `checks`, `lowest`, `highest`, `mutation` and `taint`; `ci-required` still reports success. Empty: every pull request runs everything. |
 | `source-directories` | `src, classes` | Directories that `purity` scans. |
 | `bc-check` | `false` | Run `bc-report`. |

@@ -21,10 +21,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMPONENT = os.path.dirname(HERE)
 ROOT = os.path.dirname(COMPONENT)
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "php-library-ci.yml")
-COMPOSED = {"php-library-check", "php-oss-purity-check", "github-release-tag-pending-check", "php-library-ci-check"}
+COMPOSED = {"php-library-check", "php-oss-purity-check", "php-composer-setup", "github-release-tag-pending-check", "php-library-ci-check"}
 # Pure decision steps: they run in a dry run too, so they take no dry-run input.
 PURE = {"php-library-ci-check"}
-REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "mutation", "taint", "release-tag-pending"}
+REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "purity-red-fixture", "mutation", "taint", "release-tag-pending"}
 # Opt-in jobs of php-library-check: each input is off by default.
 OPT_IN = {"mutation": "mutation", "taint": "taint"}
 
@@ -132,7 +132,7 @@ class PhpLibraryCiTest(unittest.TestCase):
                 self.assertLessEqual(set(keys), action_inputs(component), job)
                 if component not in PURE:
                     self.assertIn("dry-run", keys, job)
-        self.assertEqual(count, 11)
+        self.assertEqual(count, 14)
 
     def test_the_inputs_of_the_workflow_reach_a_job(self):
         text = "\n".join(self.lines)
@@ -171,7 +171,7 @@ class PhpLibraryCiTest(unittest.TestCase):
 
     def test_the_secret_appears_only_in_the_with_of_a_step(self):
         secret_lines = [line for line in self.lines if "secrets." in line]
-        self.assertEqual(len(secret_lines), 6)
+        self.assertEqual(len(secret_lines), 7)
         for line in secret_lines:
             self.assertEqual(
                 line.strip(),
@@ -248,10 +248,37 @@ class PhpLibraryCiTest(unittest.TestCase):
         self.assertIn("purity:${{ needs.purity.result }}:${{ inputs.purity }}", body)
 
     def test_the_full_matrix_adds_the_highest_job_only(self):
-        self.assertIn("    if: ${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}", self.jobs["highest"])
+        # highest-full-matrix-only (default true) keeps it to the full matrix.
+        self.assertIn("    if: ${{ (inputs.full-matrix || !inputs.highest-full-matrix-only) && needs.changes.outputs.docs-only != 'true' }}", self.jobs["highest"])
         self.assertIn("    if: ${{ inputs.lowest && needs.changes.outputs.docs-only != 'true' }}", self.jobs["lowest"])
         self.assertIn("          dependency-versions: highest", self.jobs["highest"])
         self.assertIn("          dependency-versions: lowest", self.jobs["lowest"])
+
+    def test_per_job_expectations_never_reach_the_checks_job(self):
+        checks = "\n".join(self.jobs["checks"])
+        for name in ("expect-majors-highest", "expect-majors-lowest", "update-with-highest"):
+            self.assertNotIn(name, checks, name)
+        self.assertIn("          expect-majors: ${{ inputs.expect-majors }}", self.jobs["checks"])
+        self.assertIn(
+            "          expect-majors: ${{ inputs.expect-majors-highest != '' && inputs.expect-majors-highest || inputs.expect-majors }}",
+            self.jobs["highest"],
+        )
+        self.assertIn("          update-with: ${{ inputs.update-with-highest }}", self.jobs["highest"])
+        self.assertIn("          expect-majors: ${{ inputs.expect-majors-lowest }}", self.jobs["lowest"])
+
+    def test_purity_reads_the_host_namespaces_and_its_red_fixture_is_gated(self):
+        purity = "\n".join(self.jobs["purity"])
+        self.assertIn("allowed-namespaces: ${{ inputs.allowed-namespaces }}", purity)
+        self.assertIn("if: ${{ inputs.purity-install }}", purity)
+        red = self.jobs["purity-red-fixture"]
+        self.assertIn("    if: ${{ inputs.purity && inputs.purity-red-fixture != '' }}", red)
+        self.assertIn("        continue-on-error: true", red)
+        self.assertIn("          mode: red-fixture", red)
+        gate = "\n".join(self.jobs["ci-required"])
+        self.assertIn(
+            "purity-red-fixture:${{ needs.purity-red-fixture.result }}:${{ inputs.purity && inputs.purity-red-fixture != '' }}",
+            gate,
+        )
 
     def test_the_workflow_holds_no_script(self):
         for line in self.lines:
@@ -263,7 +290,7 @@ class PhpLibraryCiTest(unittest.TestCase):
         self.assertEqual(set(gate), REQUIRED_JOBS)
         self.assertEqual(gate["plan"], "true")
         self.assertEqual(gate["changes"], "true")
-        for job in ("checks", "lowest", "highest", "purity", "mutation", "taint", "release-tag-pending"):
+        for job in ("checks", "lowest", "highest", "purity", "purity-red-fixture", "mutation", "taint", "release-tag-pending"):
             condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", "\n".join(self.jobs[job]), re.M).group(1)
             self.assertEqual(gate[job], "${{ " + condition + " }}", job)
 
