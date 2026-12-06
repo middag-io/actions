@@ -1,6 +1,6 @@
 # php-library-ci-check
 
-The small decisions of the `php-library-ci` workflow, as a script with unit tests instead of inline shell: it plans the PHP version matrix (`plan`), tells a docs-only pull request (`changes`) gates the results of the required jobs (`gate`) and requires that a check failed on a red fixture (`red-fixture`). Publishes and deletes nothing.
+The small decisions of the `php-library-ci` workflow, as a script with unit tests instead of inline shell: it plans the PHP version matrix (`plan`), tells a docs-only pull request (`changes`), gates the results of the required jobs (`gate`) and requires that a check failed on a red fixture (`red-fixture`). Publishes and deletes nothing.
 
 A composite action, `php-library-ci-check/action.yml`: it runs as a step of a job of the caller. It exists because a reusable workflow cannot reach a script of this repository, but a composite action can (`github.action_path`).
 

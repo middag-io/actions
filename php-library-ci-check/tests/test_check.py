@@ -255,10 +255,6 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RedFixtureTest(unittest.TestCase):
     def test_a_failure_with_violations_passes(self):
         self.assertIn("2 violations", check.red_fixture("failure", "2", "0", "false"))
@@ -299,3 +295,7 @@ class RedFixtureTest(unittest.TestCase):
         code, stdout, _, _ = run_script("--mode=red-fixture", "--step-outcome=success", "--violations=0")
         self.assertEqual(code, 1)
         self.assertIn("::error::", stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
