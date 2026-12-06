@@ -4,6 +4,9 @@ Infection is never run here: the run tests replace the download and the
 Infection process, and read a JSON log recorded from Infection on the red
 fixture fixtures/mutation-survivor (fixtures/recorded). The real run on that
 fixture is the dry-run-php-library-check-red-mutation job of the CI.
+The second recorded log comes from the same fixture with one more file
+without a test (src/Extra.php, "return $value * 2 + 1;"), so it also holds
+uncovered mutants.
 
 Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
 """
@@ -27,6 +30,9 @@ import mutation  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
 RECORDED_LOG = (FIXTURES / "recorded" / "infection-mutation-survivor.json").read_text(encoding="utf-8")
+UNCOVERED_LOG = (FIXTURES / "recorded" / "infection-mutation-survivor-uncovered.json").read_text(encoding="utf-8")
+ONLY_UNCOVERED_LOG = json.dumps({**{key: [] for key in (*mutation.DETECTED_KINDS, mutation.ESCAPED_KIND)},
+                                 "uncovered": json.loads(UNCOVERED_LOG)["uncovered"]})
 PHAR = b"fake infection phar"
 
 
@@ -195,7 +201,7 @@ class ConfigTest(unittest.TestCase):
         options = mutation.parse_options("true", "85.5", "", "origin/main")
         command = mutation.infection_command(Path("/t/infection.phar"), options, Path("/l/.cfg.json5"), Path("/r/i.json"), Path("/r/s.txt"))
         self.assertEqual(command[:3], ["php", "/t/infection.phar", "run"])
-        for item in ("--no-interaction", "--configuration=.cfg.json5", "--git-diff-lines", "--git-diff-base=origin/main",
+        for item in ("--no-interaction", "--configuration=.cfg.json5", "--git-diff-lines", "--git-diff-base=origin/main", "--with-uncovered",
                      "--min-covered-msi=85.5", "--ignore-msi-with-no-mutations", "--logger-json=/r/i.json",
                      "--logger-text=/r/s.txt"):
             self.assertIn(item, command)
@@ -216,6 +222,16 @@ class GateTest(unittest.TestCase):
         self.assertAlmostEqual(results[0].score.msi, 400 / 9)
         self.assertFalse(results[0].passed)
         self.assertTrue(all(mutant.path == "src/Discount.php" for mutant in mutants))
+
+    def test_uncovered_mutants_are_read_but_not_scored(self):
+        log = json.loads(UNCOVERED_LOG.replace("__LIBRARY__", "/lib"))
+        mutants = mutation.read_mutants(log, Path("/lib"))
+        self.assertEqual(mutation.uncovered(mutants), 7)
+        self.assertTrue(all(m.path == "src/Extra.php" for m in mutants if m.kind == mutation.UNCOVERED_KIND))
+        results = mutation.gates(mutation.parse_options("true", "80", "src/Extra.php=100", "origin/main"), mutants)
+        self.assertEqual((results[0].score.covered, results[0].score.escaped), (9, 5))
+        self.assertIsNone(results[1].score.msi)
+        self.assertTrue(results[1].passed)
 
     def test_a_path_group_has_its_own_threshold(self):
         mutants = [
@@ -281,6 +297,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(values["mutation-result"], "fail")
         self.assertEqual(values["mutation-covered-msi"], "44.44")
         self.assertEqual(values["mutation-survivors"], "5")
+        self.assertEqual(values["mutation-uncovered"], "0")
         self.assertEqual(values["mutation-report"], str((self.tmp / "work" / "report").resolve()))
         summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
         self.assertIn("| `all changed lines` | 9 | 5 | 44.44 | 80 | fail |", summary)
@@ -289,6 +306,31 @@ class RunTest(unittest.TestCase):
         self.assertFalse((self.library / mutation.GENERATED_CONFIG).exists())
         self.assertEqual(self.opener.calls, [mutation.INFECTION_URL])
         self.assertEqual(Path(self.commands[0][1]), self.library)
+
+    def test_uncovered_mutants_are_reported_with_the_survivors(self):
+        status, _ = self.run_check(self.runner(log=UNCOVERED_LOG, status=1))
+        self.assertEqual(status, 1)
+        values = outputs(self.tmp)
+        self.assertEqual((values["mutation-result"], values["mutation-survivors"], values["mutation-uncovered"]), ("fail", "5", "7"))
+        summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("| `all changed lines` | 9 | 5 | 44.44 | 80 | fail |", summary)
+        self.assertIn("7 uncovered mutant(s)", summary)
+
+    def test_only_uncovered_mutants_pass_and_are_reported(self):
+        # Infection fails its own --min-covered-msi with no covered mutant
+        # (a covered MSI of 0); the check reports the uncovered lines and passes.
+        status, text = self.run_check(self.runner(log=ONLY_UNCOVERED_LOG, status=1))
+        self.assertEqual(status, 0, text)
+        values = outputs(self.tmp)
+        self.assertEqual((values["mutation-result"], values["mutation-covered-msi"], values["mutation-uncovered"]), ("pass", "", "7"))
+        summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("nothing to gate", summary)
+        self.assertIn("7 uncovered mutant(s): changed lines that no test runs. They are reported, not gated.", summary)
+
+    def test_a_failure_with_only_uncovered_mutants_and_a_zero_threshold_is_an_error(self):
+        status, text = self.run_check(self.runner(log=ONLY_UNCOVERED_LOG, status=1), min_covered_msi="0")
+        self.assertEqual(status, 1)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "error")
 
     def test_a_low_threshold_passes_the_same_log(self):
         status, _ = self.run_check(self.runner(status=0), min_covered_msi="40")
@@ -307,6 +349,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertEqual(self.opener.calls, [])
         self.assertEqual(outputs(self.tmp)["mutation-result"], "no-diff")
+        self.assertEqual(outputs(self.tmp)["mutation-uncovered"], "0")
 
     def test_no_mutant_on_the_changed_lines_passes(self):
         status, _ = self.run_check(self.runner(log=None, status=0))

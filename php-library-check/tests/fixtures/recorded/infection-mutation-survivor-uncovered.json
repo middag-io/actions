@@ -1,0 +1,204 @@
+{
+  "stats": {
+    "totalMutantsCount": 16,
+    "killedCount": 4,
+    "killedByStaticAnalysisCount": 0,
+    "notCoveredCount": 7,
+    "escapedCount": 5,
+    "errorCount": 0,
+    "syntaxErrorCount": 0,
+    "skippedCount": 0,
+    "ignoredCount": 0,
+    "timeOutCount": 0,
+    "msi": 25,
+    "mutationCodeCoverage": 56.25,
+    "coveredCodeMsi": 44.44
+  },
+  "escaped": [
+    {
+      "mutator": {
+        "mutatorName": "GreaterThanOrEqualTo",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 14
+      },
+      "diff": "@@ @@\n      */\n     public static function apply(int $total): int\n     {\n-        if ($total >= 100) {\n+        if ($total > 100) {\n             return intdiv($total * 90, 100);\n         }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "DecrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 89, 100);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "IncrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 91, 100);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "DecrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 90, 99);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "IncrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 90, 101);\n         }\n\n         return $total;",
+      "processOutput": ""
+    }
+  ],
+  "timeouted": [],
+  "killed": [
+    {
+      "mutator": {
+        "mutatorName": "PublicVisibility",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 12
+      },
+      "diff": "@@ @@\n     /**\n      * Orders of 100 or more get 10 percent off.\n      */\n-    public static function apply(int $total): int\n+    protected static function apply(int $total): int\n     {\n         if ($total >= 100) {\n             return intdiv($total * 90, 100);",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "GreaterThanOrEqualToNegotiation",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 14
+      },
+      "diff": "@@ @@\n      */\n     public static function apply(int $total): int\n     {\n-        if ($total >= 100) {\n+        if ($total < 100) {\n             return intdiv($total * 90, 100);\n         }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "Multiplication",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total / 90, 100);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "ReturnRemoval",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+\n         }\n\n         return $total;",
+      "processOutput": ""
+    }
+  ],
+  "killedByStaticAnalysis": [],
+  "errored": [],
+  "syntaxErrors": [],
+  "uncovered": [
+    {
+      "mutator": {
+        "mutatorName": "PublicVisibility",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 9
+      },
+      "diff": "@@ @@\n\n final class Extra\n {\n-    public static function double(int $value): int\n+    protected static function double(int $value): int\n     {\n         return $value * 2 + 1;\n     }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "DecrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 11
+      },
+      "diff": "@@ @@\n {\n     public static function double(int $value): int\n     {\n-        return $value * 2 + 1;\n+        return $value * 1 + 1;\n     }\n }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "IncrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 11
+      },
+      "diff": "@@ @@\n {\n     public static function double(int $value): int\n     {\n-        return $value * 2 + 1;\n+        return $value * 3 + 1;\n     }\n }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "Multiplication",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 11
+      },
+      "diff": "@@ @@\n {\n     public static function double(int $value): int\n     {\n-        return $value * 2 + 1;\n+        return $value / 2 + 1;\n     }\n }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "DecrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 11
+      },
+      "diff": "@@ @@\n {\n     public static function double(int $value): int\n     {\n-        return $value * 2 + 1;\n+        return $value * 2 + 0;\n     }\n }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "IncrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 11
+      },
+      "diff": "@@ @@\n {\n     public static function double(int $value): int\n     {\n-        return $value * 2 + 1;\n+        return $value * 2 + 2;\n     }\n }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "Plus",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Extra.php",
+        "originalStartLine": 11
+      },
+      "diff": "@@ @@\n {\n     public static function double(int $value): int\n     {\n-        return $value * 2 + 1;\n+        return $value * 2 - 1;\n     }\n }",
+      "processOutput": ""
+    }
+  ],
+  "ignored": []
+}

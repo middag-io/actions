@@ -80,6 +80,7 @@ An empty script input skips its step; a script named by an input but missing fro
 | `mutation-result` | `pass`, `fail`, `no-diff` or `error`, the result of the mutation check. Empty without `mutation` and in a dry run. |
 | `mutation-covered-msi` | Covered MSI of the mutants of the changed lines, in percent. Empty without a covered mutant, without `mutation` and in a dry run. |
 | `mutation-survivors` | Number of surviving (escaped) mutants. Empty without `mutation` and in a dry run. |
+| `mutation-uncovered` | Number of uncovered mutants (changed lines that no test runs), reported and not gated. Empty without `mutation` and in a dry run. |
 | `taint-result` | `pass`, `fail` or `error`, the result of the taint analysis. Empty without `taint` and in a dry run. |
 | `taint-flows` | Number of taint flows found. Empty without `taint` and in a dry run. |
 
@@ -256,7 +257,8 @@ Whether this job is part of a required aggregator is the caller's choice. In rep
 - **Tool.** Infection `0.35.15` runs from the PHAR of its GitHub release, downloaded under `RUNNER_TEMP` and checked against a SHA-256 written in `scripts/mutation.py` (the version and the checksum change together, in a release of this component). It needs PHP 8.3 or later. The step sets up PCOV as the coverage driver; the tests run with the library's own PHPUnit.
 - **Configuration.** The library's own `infection.json5`, `infection.json` or their `.dist` variants is used when present. Otherwise a temporary configuration lists the `psr-4`, `psr-0` and `classmap` directories of `composer.json` as the sources.
 - **Diff base.** The checkout needs the base revision: check out with `fetch-depth: 0`. An empty `mutation-git-diff-base` (a push, not a pull request) runs nothing: the check reports "no diff", `mutation-result` is `no-diff`, and the job passes. A diff with no mutable line passes too.
-- **Gate.** The covered MSI (detected mutants over covered mutants: killed, killed by static analysis, timed out and errored mutants count as detected) must reach `mutation-min-covered-msi` (default `80`), passed to Infection as `--min-covered-msi`. Uncovered lines are not part of the covered MSI: the coverage of the tests is the library's own check.
+- **Gate.** The covered MSI (detected mutants over covered mutants: killed, killed by static analysis, timed out and errored mutants count as detected) must reach `mutation-min-covered-msi` (default `80`), passed to Infection as `--min-covered-msi`.
+- **Uncovered lines.** Infection runs with `--with-uncovered`, so a change that adds code that no test runs still gets its mutants: their number is in the job summary and the `mutation-uncovered` output. They are reported, not gated: they are not part of the covered MSI, and a change whose only mutants are uncovered passes (the coverage of the tests is the library's own check).
 - **Per-path thresholds.** `mutation-paths` sets a stricter (or looser) threshold for the mutants of some files, one `<glob>=<msi>` item per line (commas also separate items). The glob is relative to `path` and matched with `fnmatch` against the path of the mutated file, where `*` also matches `/`; `<msi>` is a number from 0 to 100. The covered MSI of the mutants of the matching files must reach that threshold, besides the global one. A glob that matches no covered mutant passes. A glob is a relative path pattern without `..`, spaces or `=`, and may appear only once.
 
   ```yaml
@@ -265,7 +267,7 @@ Whether this job is part of a required aggregator is the caller's choice. In rep
     src/Crypto/*.php=100
   ```
 
-- **Report.** The job summary has one row per gate and the first surviving mutants (`file:line` and mutator); the Infection text log (with the diff of each survivor) and JSON log are uploaded as the artifact `php-library-check-mutation`, also when the gate fails. Infection also annotates the escaped mutants on GitHub.
+- **Report.** The job summary has one row per gate, the first surviving mutants (`file:line` and mutator) and the number of uncovered mutants; the Infection text log (with the diff of each survivor) and JSON log are uploaded as the artifact `php-library-check-mutation`, also when the gate fails. Infection also annotates the escaped mutants on GitHub.
 
 ### Taint analysis
 
@@ -411,6 +413,7 @@ Secret: `composer-auth` (optional), passed with one explicit line. Never `secret
 | `bc-mode` | `report` or `block`. Empty without `bc-check` and in a dry run. |
 | `mutation-result` | `pass`, `fail`, `no-diff` or `error`. Empty without `mutation` and in a dry run. |
 | `mutation-covered-msi` | Covered MSI of the changed lines. Empty without a covered mutant, without `mutation` and in a dry run. |
+| `mutation-uncovered` | Number of uncovered mutants of the changed lines, reported and not gated. Empty without `mutation` and in a dry run. |
 | `taint-result` | `pass`, `fail` or `error`. Empty without `taint` and in a dry run. |
 | `taint-flows` | Number of taint flows. Empty without `taint` and in a dry run. |
 | `release-tag-result` | `pass`, `fail` or `skip` (a dry run). Empty when the job did not run. |

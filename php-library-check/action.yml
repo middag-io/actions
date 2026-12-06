@@ -232,6 +232,9 @@ outputs:
   mutation-survivors:
     description: Number of surviving (escaped) mutants; empty without mutation or in a dry run.
     value: ${{ steps.mutation.outputs.mutation-survivors }}
+  mutation-uncovered:
+    description: Number of uncovered mutants (changed lines that no test runs), reported and not gated; empty without mutation or in a dry run.
+    value: ${{ steps.mutation.outputs.mutation-uncovered }}
   taint-result:
     description: pass, fail or error, the result of the taint analysis; empty without taint or in a dry run.
     value: ${{ steps.taint.outputs.taint-result }}

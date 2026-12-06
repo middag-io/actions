@@ -7,11 +7,11 @@ Two subcommands, both called by action.yml:
         Writes nothing and runs no tool, so a dry run can call it.
   run   without a diff base, reports "no diff" and passes. Otherwise
         downloads the Infection PHAR of INFECTION_VERSION, checks its SHA-256,
-        runs it with --git-diff-lines --git-diff-base=<base> and
-        --min-covered-msi=<threshold>, then gates each group of
-        mutation-paths on its own threshold. Writes the survivors (text and
-        JSON logs of Infection) to a report directory for upload, a short
-        summary to the job summary and the step outputs.
+        runs it with --git-diff-lines --git-diff-base=<base>,
+        --with-uncovered and --min-covered-msi=<threshold>, then gates each
+        group of mutation-paths on its own threshold. Writes the survivors
+        (text and JSON logs of Infection) to a report directory for upload,
+        a short summary to the job summary and the step outputs.
 
 The library's own Infection configuration (infection.json5, infection.json
 or their .dist variants) is used when it has one. Otherwise a temporary
@@ -30,7 +30,10 @@ MSI of the mutants of the files that match must reach <msi>. Example:
 Covered MSI, as Infection computes it: detected mutants (killed, killed by
 static analysis, timed out, errored, syntax errors) over covered mutants
 (the detected ones plus the escaped ones), in percent. A group without a
-covered mutant passes.
+covered mutant passes. Uncovered mutants (on lines that no test runs) are
+generated with --with-uncovered, so that a change that adds untested code
+does not look like a change with nothing to mutate: they are counted in the
+summary and the mutation-uncovered output, and are not gated.
 
 Standard library only. Run as ``python3 -I``.
 """
@@ -69,6 +72,7 @@ PATH_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]/-]+")
 # Keys of the Infection JSON log, by kind of mutant.
 DETECTED_KINDS = ("killed", "killedByStaticAnalysis", "timeouted", "errored", "syntaxErrors")
 ESCAPED_KIND = "escaped"
+UNCOVERED_KIND = "uncovered"
 SUMMARY_SURVIVORS = 20
 DOWNLOAD_ATTEMPTS = 3
 
@@ -228,7 +232,7 @@ def infection_command(phar: Path, options: Options, config: Path | None, json_lo
     if config is not None:
         command.append(f"--configuration={config.name}")
     command += [
-        "--git-diff-lines", f"--git-diff-base={options.diff_base}",
+        "--git-diff-lines", f"--git-diff-base={options.diff_base}", "--with-uncovered",
         f"--min-covered-msi={format_msi(options.min_covered_msi)}", "--ignore-msi-with-no-mutations",
         f"--logger-json={json_log}", f"--logger-text={text_log}", "--show-mutations=max",
     ]
@@ -270,9 +274,9 @@ def relative_path(path: str, library_dir: Path) -> str:
 
 
 def read_mutants(log: Mapping[str, object], library_dir: Path) -> list[Mutant]:
-    """The detected and escaped mutants of an Infection JSON log."""
+    """The detected, escaped and uncovered mutants of an Infection JSON log."""
     mutants: list[Mutant] = []
-    for kind in (*DETECTED_KINDS, ESCAPED_KIND):
+    for kind in (*DETECTED_KINDS, ESCAPED_KIND, UNCOVERED_KIND):
         entries = log.get(kind) or []
         if not isinstance(entries, list):
             raise MutationError(f"the Infection JSON log has no list {kind!r}")
@@ -290,8 +294,14 @@ def read_mutants(log: Mapping[str, object], library_dir: Path) -> list[Mutant]:
 
 
 def score(mutants: Sequence[Mutant]) -> Score:
+    """The covered score: uncovered mutants are not part of it."""
     escaped = sum(1 for mutant in mutants if mutant.kind == ESCAPED_KIND)
-    return Score(detected=len(mutants) - escaped, escaped=escaped)
+    detected = sum(1 for mutant in mutants if mutant.kind in DETECTED_KINDS)
+    return Score(detected=detected, escaped=escaped)
+
+
+def uncovered(mutants: Sequence[Mutant]) -> int:
+    return sum(1 for mutant in mutants if mutant.kind == UNCOVERED_KIND)
 
 
 def matches(glob: str, path: str) -> bool:
@@ -321,8 +331,13 @@ def gates(options: Options, mutants: Sequence[Mutant]) -> list[Gate]:
 def render_summary(base: str, results: Sequence[Gate], mutants: Sequence[Mutant], artifact: str) -> str:
     lines = ["## Mutation testing (Infection)", "", f"Lines changed since `{base}`. Infection {INFECTION_VERSION}.", ""]
     total = results[0].score
+    not_covered = uncovered(mutants)
+    note = (f"{not_covered} uncovered mutant(s): changed lines that no test runs. They are reported, not gated."
+            if not_covered else "")
     if total.covered == 0:
         lines.append("No covered mutant on the changed lines: nothing to gate.")
+        if note:
+            lines += ["", note]
         return "\n".join(lines) + "\n"
     lines += ["| Scope | Covered mutants | Escaped | Covered MSI | Required | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
     for gate in results:
@@ -338,6 +353,8 @@ def render_summary(base: str, results: Sequence[Gate], mutants: Sequence[Mutant]
             lines.append(f"- `{mutant.path}:{mutant.line}` {mutant.mutator}")
         if len(survivors) > SUMMARY_SURVIVORS:
             lines.append(f"- and {len(survivors) - SUMMARY_SURVIVORS} more")
+    if note:
+        lines += ["", note]
     return "\n".join(lines) + "\n"
 
 
@@ -362,14 +379,23 @@ def run_infection(command: Sequence[str], cwd: Path) -> int:
     return result.returncode
 
 
-def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int, artifact: str) -> tuple[str, str, int, str]:
-    """Reads the JSON log after Infection; returns (result, covered MSI, survivors, summary)."""
+@dataclass(frozen=True)
+class Outcome:
+    result: str
+    msi: str
+    survivors: int
+    uncovered: int
+    summary: str
+
+
+def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int, artifact: str) -> Outcome:
+    """Reads the JSON log after Infection and gates it."""
     json_log = report_dir / "infection.json"
     if not json_log.is_file():
         if status != 0:
             raise MutationError(f"Infection failed with exit code {status} and wrote no report")
         summary = render_summary(options.diff_base, gates(options, []), [], artifact)
-        return "pass", "", 0, summary
+        return Outcome("pass", "", 0, 0, summary)
     try:
         log = json.loads(json_log.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -378,12 +404,21 @@ def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int,
         raise MutationError("the Infection JSON log is not an object")
     mutants = read_mutants(log, library_dir)
     results = gates(options, mutants)
-    if status != 0 and results[0].passed:
+    not_covered = uncovered(mutants)
+    # Infection counts a covered MSI of 0 when every mutant is uncovered, and
+    # its --min-covered-msi then fails; this gate passes a scope without a
+    # covered mutant, so that exit status is expected.
+    only_uncovered = results[0].score.covered == 0 and not_covered > 0 and options.min_covered_msi > 0
+    if status != 0 and results[0].passed and not only_uncovered:
         raise MutationError(f"Infection failed with exit code {status} although the covered MSI reached the threshold")
     msi = results[0].score.msi
-    survivors = results[0].score.escaped
-    summary = render_summary(options.diff_base, results, mutants, artifact)
-    return ("pass" if all(gate.passed for gate in results) else "fail"), ("" if msi is None else format_msi(msi)), survivors, summary
+    return Outcome(
+        result="pass" if all(gate.passed for gate in results) else "fail",
+        msi="" if msi is None else format_msi(msi),
+        survivors=results[0].score.escaped,
+        uncovered=not_covered,
+        summary=render_summary(options.diff_base, results, mutants, artifact),
+    )
 
 
 def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlopen, runner: Callable = run_infection) -> int:
@@ -394,7 +429,9 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         message = "No diff: mutation-git-diff-base is empty (not a pull request). Mutation testing passes without running."
         print(message, flush=True)
         append_summary(args.summary_file, f"## Mutation testing (Infection)\n\n{message}\n")
-        write_outputs(args.github_output, {"mutation-result": "no-diff", "mutation-covered-msi": "", "mutation-survivors": "0"})
+        write_outputs(args.github_output, {
+            "mutation-result": "no-diff", "mutation-covered-msi": "", "mutation-survivors": "0", "mutation-uncovered": "0",
+        })
         return 0
     library_dir = Path(args.library_dir)
     work = Path(args.work_dir).resolve()
@@ -406,7 +443,7 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         config = write_config(library_dir, work / "tmp")
         command = infection_command(phar, options, config, report_dir / "infection.json", report_dir / "survivors.txt")
         status = runner(command, library_dir)
-        result, msi, survivors, summary = evaluate(options, library_dir, report_dir, status, args.artifact_name)
+        outcome = evaluate(options, library_dir, report_dir, status, args.artifact_name)
     except MutationError as error:
         message = f"Mutation testing could not run: {error}"
         append_summary(args.summary_file, f"## Mutation testing (Infection)\n\n{message}\n")
@@ -416,13 +453,14 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
     finally:
         if config is not None:
             config.unlink(missing_ok=True)
-    append_summary(args.summary_file, summary)
+    append_summary(args.summary_file, outcome.summary)
     write_outputs(args.github_output, {
-        "mutation-result": result, "mutation-covered-msi": msi, "mutation-survivors": str(survivors),
+        "mutation-result": outcome.result, "mutation-covered-msi": outcome.msi,
+        "mutation-survivors": str(outcome.survivors), "mutation-uncovered": str(outcome.uncovered),
         "mutation-report": str(report_dir),
     })
-    print(summary, flush=True)
-    if result == "fail":
+    print(outcome.summary, flush=True)
+    if outcome.result == "fail":
         print(f"::error::Mutation testing failed: {describe(options)} not reached", flush=True)
         return 1
     return 0

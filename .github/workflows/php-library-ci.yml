@@ -199,6 +199,9 @@ on:
       mutation-covered-msi:
         description: Covered MSI of the mutants of the changed lines; empty without a covered mutant, without mutation and in a dry run.
         value: ${{ jobs.mutation.outputs.mutation-covered-msi }}
+      mutation-uncovered:
+        description: Number of uncovered mutants (changed lines that no test runs), reported and not gated; empty without mutation and in a dry run.
+        value: ${{ jobs.mutation.outputs.mutation-uncovered }}
       taint-result:
         description: pass, fail or error, the result of the taint job; empty without taint and in a dry run.
         value: ${{ jobs.taint.outputs.taint-result }}
@@ -418,6 +421,7 @@ jobs:
     outputs:
       mutation-result: ${{ steps.mutation.outputs.mutation-result }}
       mutation-covered-msi: ${{ steps.mutation.outputs.mutation-covered-msi }}
+      mutation-uncovered: ${{ steps.mutation.outputs.mutation-uncovered }}
     steps:
       - name: Check out the library with its history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

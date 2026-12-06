@@ -311,6 +311,7 @@ class ActionWiringTest(unittest.TestCase):
             text = handle.read()
         for step_id, output in (
             ("mutation", "mutation-result"), ("mutation", "mutation-covered-msi"), ("mutation", "mutation-survivors"),
+            ("mutation", "mutation-uncovered"),
             ("taint", "taint-result"), ("taint", "taint-flows"),
         ):
             with self.subTest(output=output):
