@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.8.0](https://github.com/middag-io/actions/compare/php-library-check-v1.7.0...php-library-check-v1.8.0) (2026-12-06)
+
+
+### Features
+
+* **php-library-check:** expose mutation-survivors as an output of php-library-ci ([8a56890](https://github.com/middag-io/actions/commit/8a5689065bafa23151879947c18deaf8334521e7))
+* **php-library-check:** mutation testing of the changed lines and taint analysis ([6b36cfa](https://github.com/middag-io/actions/commit/6b36cfad85a46f7b90e6bad66dc9f43d96d69913))
+* **php-library-check:** opt-in mutation and taint jobs in php-library-ci ([0c4ccd5](https://github.com/middag-io/actions/commit/0c4ccd53465ffecf1c29e5e0f072203d3e12c0f9))
+
+
+### Bug Fixes
+
+* **php-library-check:** accept @ in mutation-git-diff-base ([966d2af](https://github.com/middag-io/actions/commit/966d2afb44c72cff1ffed7ff0a5b620da015affb))
+* **php-library-check:** count a taint flow at any SARIF level ([d36142c](https://github.com/middag-io/actions/commit/d36142c998eacd10c854e4dae823c280d09c0b83))
+* **php-library-check:** draw the stop-commands token from os.urandom ([1f0db2b](https://github.com/middag-io/actions/commit/1f0db2b732a319bf22a82b095550897118fecbf2))
+* **php-library-check:** echo tool output with the workflow commands stopped ([9ba6d32](https://github.com/middag-io/actions/commit/9ba6d32e366b8d970f945f82860b108232649f24))
+* **php-library-check:** fail on a mutation-paths glob that matches no file ([adfe8d7](https://github.com/middag-io/actions/commit/adfe8d73106c21bf67f11a8b1d65a1c69e16064d))
+* **php-library-check:** gate mutation-paths groups on the MSI of all their mutants ([583fd06](https://github.com/middag-io/actions/commit/583fd068ed7326aa4627c0148e01b9ead7175101))
+* **php-library-check:** keep info-level taint flows with reportInfo off ([1446190](https://github.com/middag-io/actions/commit/1446190118cc51859e2410227950fee88f6de6c5))
+* **php-library-check:** match mutation-paths globs only against mutable files ([ad5714b](https://github.com/middag-io/actions/commit/ad5714b3a9fa5774473c293c029a72d3494cbc0d))
+* **php-library-check:** mutate the uncovered changed lines and report them ([e742787](https://github.com/middag-io/actions/commit/e74278748e1bd4be04da148adca0473aceef1624))
+* **php-library-check:** read psalm.dist.xml as Psalm does ([72438ba](https://github.com/middag-io/actions/commit/72438baf319000e36debe7e99e68c324ae80a989))
+* **php-library-check:** refuse an empty taint report and an exit 2 without issues ([d71a3f3](https://github.com/middag-io/actions/commit/d71a3f36b162158ee3574eca2f851f9fac5d065d))
+* **php-library-check:** run the taint analysis without the Psalm baseline ([2f8c154](https://github.com/middag-io/actions/commit/2f8c154a4498fa83b8caa1706a8ca4bf51ffd0f3))
+* **php-library-check:** upload only the report files of the mutation and taint checks ([157ae3c](https://github.com/middag-io/actions/commit/157ae3c741756ee6c00f9f9cdc414acb3beecdea))
+* **php-library-check:** warn and report no-mutants when changed sources get no mutant ([ab2fd7b](https://github.com/middag-io/actions/commit/ab2fd7bbe890989161ff29635f8f74c255e19d02))
+
 ## [1.7.0](https://github.com/middag-io/actions/compare/php-library-check-v1.6.0...php-library-check-v1.7.0) (2026-12-05)
 
 
