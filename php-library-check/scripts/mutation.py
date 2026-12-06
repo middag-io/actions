@@ -11,7 +11,9 @@ Two subcommands, both called by action.yml:
         --with-uncovered and --min-covered-msi=<threshold>, then gates each
         group of mutation-paths on its own threshold. Writes the survivors
         (text and JSON logs of Infection) to a report directory for upload,
-        a short summary to the job summary and the step outputs.
+        a short summary to the job summary and the step outputs. A diff
+        that changes PHP files under the source directories but gets no
+        mutant at all passes with the result no-mutants and a warning.
 
 The library's own Infection configuration (infection.json5, infection.json
 or their .dist variants) is used when it has one. Otherwise a temporary
@@ -554,16 +556,65 @@ class Outcome:
     survivors: int
     uncovered: int
     summary: str
+    warning: str = ""
 
 
-def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int, artifact: str) -> Outcome:
+def git_output(command: Sequence[str], cwd: Path) -> str:
+    result = subprocess.run(list(command), cwd=cwd, check=False, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise MutationError(f"{' '.join(command[:3])} failed with exit code {result.returncode}")
+    return result.stdout
+
+
+def changed_source_files(library_dir: Path, base: str, run: Callable = git_output) -> list[str]:
+    """The *.php files under the Infection source directories that the diff adds or modifies.
+
+    The same diff as Infection's --git-diff-lines: from the merge base of
+    base and HEAD to the working tree, added and modified files only.
+    Paths are relative to the library directory; vendor and .git of the
+    library root never count.
+    """
+    reference = run(["git", "merge-base", base, "HEAD"], library_dir).strip()
+    directories = source_directories(library_dir)
+    names = run(["git", "-c", "core.quotepath=off", "--no-pager", "diff", reference, "--no-ext-diff", "--name-only",
+                 "--relative", "--diff-filter=AM", "--", *directories], library_dir)
+    files: list[str] = []
+    for name in names.splitlines():
+        if not name.endswith(".php") or PurePosixPath(name).parts[0] in UNMATCHED_SKIP:
+            continue
+        files.append(name)
+    return files
+
+
+def no_mutant(options: Options, library_dir: Path, artifact: str, changed: Callable) -> Outcome:
+    """The outcome of a run that generated no mutant at all.
+
+    When the diff touches no PHP file under the source directories, there
+    was nothing to mutate and the check passes. When it does, Infection
+    found nothing to mutate in those changes (comments, declarations only),
+    or the library's Infection configuration (source.excludes,
+    ignoreSourceCodeByRegex, the mutators and their ignore lists) removed
+    every mutant: the check passes with the result no-mutants and a warning.
+    """
+    summary = render_summary(options.diff_base, gates(options, []), [], artifact)
+    files = changed(library_dir, options.diff_base)
+    if not files:
+        return Outcome("pass", "", 0, 0, summary)
+    shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    warning = (f"Infection generated no mutant although the diff changes {len(files)} PHP file(s) under the source "
+               f"directories ({shown}). Check that the Infection configuration of the library (source.excludes, "
+               "ignoreSourceCodeByRegex, mutators and their ignore lists) does not remove them.")
+    return Outcome("no-mutants", "", 0, 0, summary + "\n" + warning + "\n", warning)
+
+
+def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int, artifact: str,
+             changed: Callable = changed_source_files) -> Outcome:
     """Reads the JSON log after Infection and gates it."""
     json_log = report_dir / "infection.json"
     if not json_log.is_file():
         if status != 0:
             raise MutationError(f"Infection failed with exit code {status} and wrote no report")
-        summary = render_summary(options.diff_base, gates(options, []), [], artifact)
-        return Outcome("pass", "", 0, 0, summary)
+        return no_mutant(options, library_dir, artifact, changed)
     try:
         log = json.loads(json_log.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -571,6 +622,10 @@ def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int,
     if not isinstance(log, dict):
         raise MutationError("the Infection JSON log is not an object")
     mutants = read_mutants(log, library_dir)
+    if not mutants:
+        if status != 0:
+            raise MutationError(f"Infection failed with exit code {status} and generated no mutant")
+        return no_mutant(options, library_dir, artifact, changed)
     results = gates(options, mutants)
     not_covered = uncovered(mutants)
     # Infection counts a covered MSI of 0 when every mutant is uncovered, and
@@ -589,7 +644,8 @@ def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int,
     )
 
 
-def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlopen, runner: Callable = run_infection) -> int:
+def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlopen, runner: Callable = run_infection,
+                changed: Callable = changed_source_files) -> int:
     options = parse_options(args.mutation, args.min_covered_msi, args.paths, args.git_diff_base)
     if not options.enabled:
         return 0
@@ -618,7 +674,7 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         config = write_config(library_dir, work / "tmp")
         command = infection_command(phar, options, config, report_dir / "infection.json", report_dir / "survivors.txt")
         status = runner(command, library_dir)
-        outcome = evaluate(options, library_dir, report_dir, status, args.artifact_name)
+        outcome = evaluate(options, library_dir, report_dir, status, args.artifact_name, changed)
     except MutationError as error:
         message = f"Mutation testing could not run: {error}"
         append_summary(args.summary_file, f"## Mutation testing (Infection)\n\n{message}\n")
@@ -635,6 +691,8 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         "mutation-report": str(report_dir),
     })
     print(outcome.summary, flush=True)
+    if outcome.warning:
+        print(f"::warning::{outcome.warning}", flush=True)
     if outcome.result == "fail":
         print(f"::error::Mutation testing failed: {describe(options)} not reached", flush=True)
         return 1

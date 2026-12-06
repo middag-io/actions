@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,28 @@ def run_args(work, library, **values):
     }
     defaults.update(values)
     return argparse.Namespace(**defaults)
+
+
+def git(cwd, *command):
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                    *command], cwd=cwd, check=True, capture_output=True)
+
+
+def git_library(library, changes):
+    """Commits library as the branch base, then commits changes (path: text or None to delete) on top of it."""
+    git(library, "init", "-q")
+    git(library, "add", "-A")
+    git(library, "commit", "-q", "-m", "base")
+    git(library, "branch", "base")
+    for name, text in changes.items():
+        path = library / name
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    git(library, "add", "-A")
+    git(library, "commit", "-q", "-m", "change")
 
 
 def outputs(work):
@@ -365,6 +388,27 @@ class GateTest(unittest.TestCase):
         self.assertTrue(gate.passed)
 
 
+class ChangedSourceFilesTest(unittest.TestCase):
+    def test_the_diff_lists_the_added_and_modified_php_sources_since_the_merge_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp)
+            for name in ("src/A.php", "src/B.php", "src/Gone.php", "tests/ATest.php", "lib/C.php"):
+                (library / name).parent.mkdir(parents=True, exist_ok=True)
+                (library / name).write_text("<?php\n", encoding="utf-8")
+            (library / "composer.json").write_text('{"autoload": {"psr-4": {"A\\\\": "src/"}}}', encoding="utf-8")
+            git_library(library, {
+                "src/A.php": "<?php\n// changed\n", "src/Sub/New.php": "<?php\nfinal class New_ {}\n",
+                "src/notes.md": "x\n", "src/Gone.php": None, "tests/ATest.php": "<?php\n// changed\n", "lib/C.php": "<?php\n// changed\n",
+            })
+            # A later commit on the base branch is not part of the diff (merge base).
+            git(library, "checkout", "-q", "-b", "feature")
+            git(library, "checkout", "-q", "base")
+            (library / "src/B.php").write_text("<?php\n// on base\n", encoding="utf-8")
+            git(library, "commit", "-q", "-am", "base moves")
+            git(library, "checkout", "-q", "feature")
+            self.assertEqual(sorted(mutation.changed_source_files(library, "base")), ["src/A.php", "src/Sub/New.php"])
+
+
 class FixtureLockTest(unittest.TestCase):
     def test_the_red_fixture_installs_from_its_lock(self):
         # The red job runs composer install from this lock: phpunit ^12, as
@@ -489,11 +533,42 @@ class RunTest(unittest.TestCase):
         self.assertEqual(outputs(self.tmp)["mutation-result"], "no-diff")
         self.assertEqual(outputs(self.tmp)["mutation-uncovered"], "0")
 
-    def test_no_mutant_on_the_changed_lines_passes(self):
-        status, _ = self.run_check(self.runner(log=None, status=0))
-        self.assertEqual(status, 0)
-        self.assertEqual(outputs(self.tmp)["mutation-result"], "pass")
-        self.assertIn("nothing to gate", (self.tmp / "summary.md").read_text(encoding="utf-8"))
+    def test_no_mutant_and_no_changed_source_passes(self):
+        git_library(self.library, {"README.md": "docs\n", "tests/NewTest.php": "<?php\n"})
+        for log in (None, json.dumps({key: [] for key in (*mutation.DETECTED_KINDS, mutation.ESCAPED_KIND, "uncovered")})):
+            with self.subTest(log=log):
+                (self.tmp / "output").unlink(missing_ok=True)
+                status, text = self.run_check(self.runner(log=log, status=0), git_diff_base="base")
+                self.assertEqual(status, 0)
+                self.assertEqual(outputs(self.tmp)["mutation-result"], "pass")
+                self.assertNotIn("::warning::", text)
+                self.assertIn("nothing to gate", (self.tmp / "summary.md").read_text(encoding="utf-8"))
+
+    def test_no_mutant_on_a_changed_source_file_warns_and_passes(self):
+        git_library(self.library, {"src/Discount.php": "<?php\n// only a comment\n", "src/New.php": "<?php\n"})
+        for log in (None, json.dumps({key: [] for key in (*mutation.DETECTED_KINDS, mutation.ESCAPED_KIND, "uncovered")})):
+            with self.subTest(log=log):
+                (self.tmp / "output").unlink(missing_ok=True)
+                status, text = self.run_check(self.runner(log=log, status=0), git_diff_base="base")
+                self.assertEqual(status, 0, text)
+                values = outputs(self.tmp)
+                self.assertEqual((values["mutation-result"], values["mutation-survivors"]), ("no-mutants", "0"))
+                self.assertIn("::warning::Infection generated no mutant although the diff changes 2 PHP file(s) under "
+                              "the source directories (src/Discount.php, src/New.php)", text)
+                self.assertIn("source.excludes", (self.tmp / "summary.md").read_text(encoding="utf-8"))
+
+    def test_no_mutant_with_a_failure_of_infection_is_an_error(self):
+        empty = json.dumps({key: [] for key in (*mutation.DETECTED_KINDS, mutation.ESCAPED_KIND, "uncovered")})
+        status, text = self.run_check(self.runner(log=empty, status=1))
+        self.assertEqual(status, 1)
+        self.assertIn("Infection failed with exit code 1 and generated no mutant", text)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "error")
+
+    def test_no_mutant_outside_a_git_checkout_is_an_error(self):
+        status, text = self.run_check(self.runner(log=None, status=0))
+        self.assertEqual(status, 1)
+        self.assertIn("git merge-base origin/main failed", text)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "error")
 
     def test_a_failure_of_infection_without_a_report_fails(self):
         status, text = self.run_check(self.runner(log=None, status=1))

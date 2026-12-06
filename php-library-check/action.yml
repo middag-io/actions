@@ -226,7 +226,7 @@ outputs:
     description: Number of @api breaking changes found; empty without bc-check or in a dry run.
     value: ${{ steps.bc.outputs.bc-breaks }}
   mutation-result:
-    description: pass, fail, no-diff or error, the result of the mutation check; empty without mutation or in a dry run.
+    description: pass, fail, no-diff, no-mutants or error, the result of the mutation check (no-mutants passes, with a warning; the diff changes PHP sources but Infection generated no mutant); empty without mutation or in a dry run.
     value: ${{ steps.mutation.outputs.mutation-result }}
   mutation-covered-msi:
     description: Covered MSI of the mutants of the changed lines, in percent; empty when no covered mutant, without mutation or in a dry run.

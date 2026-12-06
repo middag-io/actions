@@ -194,7 +194,7 @@ on:
         description: report or block, the mode that bc-report ran in; empty without bc-check and in a dry run.
         value: ${{ jobs.bc-report.outputs.bc-mode }}
       mutation-result:
-        description: pass, fail, no-diff or error, the result of the mutation job; empty without mutation and in a dry run.
+        description: pass, fail, no-diff, no-mutants or error, the result of the mutation job (no-diff and no-mutants pass); empty without mutation and in a dry run.
         value: ${{ jobs.mutation.outputs.mutation-result }}
       mutation-covered-msi:
         description: Covered MSI of the mutants of the changed lines; empty without a covered mutant, without mutation and in a dry run.
