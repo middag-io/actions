@@ -80,7 +80,7 @@ An empty script input skips its step; a script named by an input but missing fro
 | `mutation-result` | `pass`, `fail`, `no-diff`, `no-mutants` or `error`, the result of the mutation check. `no-mutants` passes: the diff changes PHP files under the source directories but Infection generated no mutant (see "Mutation testing"). Empty without `mutation` and in a dry run. |
 | `mutation-covered-msi` | Covered MSI of the mutants of the changed lines, in percent. Empty without a covered mutant, without `mutation` and in a dry run. |
 | `mutation-survivors` | Number of surviving (escaped) mutants. Empty without `mutation` and in a dry run. |
-| `mutation-uncovered` | Number of uncovered mutants (changed lines that no test runs), reported and not gated. Empty without `mutation` and in a dry run. |
+| `mutation-uncovered` | Number of uncovered mutants (changed lines that no test runs): not part of the covered MSI, counted as not detected by a `mutation-paths` group. Empty without `mutation` and in a dry run. |
 | `taint-result` | `pass`, `fail` or `error`, the result of the taint analysis. Empty without `taint` and in a dry run. |
 | `taint-flows` | Number of taint flows found. Empty without `taint` and in a dry run. |
 
@@ -415,7 +415,8 @@ Secret: `composer-auth` (optional), passed with one explicit line. Never `secret
 | `bc-mode` | `report` or `block`. Empty without `bc-check` and in a dry run. |
 | `mutation-result` | `pass`, `fail`, `no-diff`, `no-mutants` or `error`; `no-diff` and `no-mutants` pass. Empty without `mutation` and in a dry run. |
 | `mutation-covered-msi` | Covered MSI of the changed lines. Empty without a covered mutant, without `mutation` and in a dry run. |
-| `mutation-uncovered` | Number of uncovered mutants of the changed lines, reported and not gated. Empty without `mutation` and in a dry run. |
+| `mutation-survivors` | Number of surviving (escaped) mutants of the changed lines. Empty without `mutation` and in a dry run. |
+| `mutation-uncovered` | Number of uncovered mutants of the changed lines: not part of the covered MSI, counted as not detected by a `mutation-paths` group. Empty without `mutation` and in a dry run. |
 | `taint-result` | `pass`, `fail` or `error`. Empty without `taint` and in a dry run. |
 | `taint-flows` | Number of taint flows. Empty without `taint` and in a dry run. |
 | `release-tag-result` | `pass`, `fail` or `skip` (a dry run). Empty when the job did not run. |

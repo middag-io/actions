@@ -319,7 +319,7 @@ class PhpLibraryCiTest(unittest.TestCase):
     def test_the_workflow_exposes_the_mutation_and_taint_results(self):
         text = "\n".join(self.lines)
         for output, job in (("mutation-result", "mutation"), ("mutation-covered-msi", "mutation"),
-                            ("mutation-uncovered", "mutation"),
+                            ("mutation-survivors", "mutation"), ("mutation-uncovered", "mutation"),
                             ("taint-result", "taint"), ("taint-flows", "taint")):
             self.assertIn(f"value: ${{{{ jobs.{job}.outputs.{output} }}}}", text, output)
             self.assertIn(f"      {output}: ${{{{ steps.{job}.outputs.{output} }}}}", self.jobs[job], output)
