@@ -1,0 +1,25 @@
+{
+    "name": "example/mutation-survivor",
+    "description": "Red fixture of the php-library-check component: a test that misses a boundary, so a mutant survives.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "require": {
+        "php": ">=8.3"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Example\\MutationSurvivor\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Example\\MutationSurvivor\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    }
+}

@@ -11,7 +11,10 @@ description: >-
   named packages, and runs composer validate, the PSR-4 autoload check, the
   lint, PHPStan, PHP-CS-Fixer and Rector scripts (static checks) and the
   test script that the caller names. With bc-check, also reports (or, against a
-  stable baseline, blocks) the breaking changes of @api symbols. Publishes nothing.
+  stable baseline, blocks) the breaking changes of @api symbols. With mutation,
+  gates the lines changed since a git base with Infection; with taint, fails on
+  a taint flow that Psalm reports. Uploads only the reports of those two
+  checks as workflow artifacts; publishes nothing else.
 
 inputs:
   path:
@@ -143,6 +146,46 @@ inputs:
       job in every mode. Needs bc-check true when not auto.
     required: false
     default: auto
+  mutation:
+    description: >-
+      Run mutation testing with Infection (a pinned PHAR, SHA-256 checked) on
+      the lines changed since mutation-git-diff-base, with PCOV as the
+      coverage driver, true or false. Fails when the covered MSI is below
+      mutation-min-covered-msi, or below the threshold of a mutation-paths
+      group. Uploads the surviving mutants as the artifact
+      php-library-check-mutation.
+    required: false
+    default: "false"
+  mutation-min-covered-msi:
+    description: Minimum covered MSI (Mutation Score Indicator of the covered code), in percent from 0 to 100, of the mutants of the changed lines. Needs mutation true when not 80.
+    required: false
+    default: "80"
+  mutation-paths:
+    description: >-
+      Stricter thresholds for some paths, one <glob>=<msi> item per line (or
+      separated by commas), for example src/Security/*=95. The glob matches
+      the path of the mutated file relative to path with fnmatch ("*" also
+      matches "/"); the MSI of all the mutants of the matching files
+      (uncovered ones count as not detected, unlike the covered MSI of
+      mutation-min-covered-msi) must reach <msi>. Empty adds none. Needs
+      mutation true.
+    required: false
+    default: ""
+  mutation-git-diff-base:
+    description: >-
+      Git revision that Infection diffs against (--git-diff-base), such as
+      origin/main; the checkout needs it (fetch-depth: 0). Empty means no diff
+      (a push, not a pull request): the mutation check says so and passes
+      without running. Needs mutation true.
+    required: false
+    default: ""
+  taint:
+    description: >-
+      Run the Psalm taint analysis (a pinned PHAR, SHA-256 checked;
+      psalm --taint-analysis), true or false. A taint flow fails the job; the
+      SARIF report is uploaded as the artifact php-library-check-taint.
+    required: false
+    default: "false"
   dry-run:
     description: Validate the inputs and print the planned commands only; no PHP set-up, no install, no audit, no check (true or false).
     required: false
@@ -182,6 +225,24 @@ outputs:
   bc-breaks:
     description: Number of @api breaking changes found; empty without bc-check or in a dry run.
     value: ${{ steps.bc.outputs.bc-breaks }}
+  mutation-result:
+    description: pass, fail, no-diff, no-mutants or error, the result of the mutation check (no-mutants passes, with a warning; the diff changes PHP sources but Infection generated no mutant); empty without mutation or in a dry run.
+    value: ${{ steps.mutation.outputs.mutation-result }}
+  mutation-covered-msi:
+    description: Covered MSI of the mutants of the changed lines, in percent; empty when no covered mutant, without mutation or in a dry run.
+    value: ${{ steps.mutation.outputs.mutation-covered-msi }}
+  mutation-survivors:
+    description: Number of surviving (escaped) mutants; empty without mutation or in a dry run.
+    value: ${{ steps.mutation.outputs.mutation-survivors }}
+  mutation-uncovered:
+    description: Number of uncovered mutants (changed lines that no test runs); not part of the covered MSI, counted as not detected by a mutation-paths group; empty without mutation or in a dry run.
+    value: ${{ steps.mutation.outputs.mutation-uncovered }}
+  taint-result:
+    description: pass, fail or error, the result of the taint analysis; empty without taint or in a dry run.
+    value: ${{ steps.taint.outputs.taint-result }}
+  taint-flows:
+    description: Number of taint flows that Psalm reported; empty without taint or in a dry run.
+    value: ${{ steps.taint.outputs.taint-flows }}
 
 runs:
   using: composite
@@ -246,6 +307,26 @@ runs:
           --bc-mode="$BC_MODE" \
           --dry-run="$DRY_RUN"
 
+    # Validates the mutation and taint inputs; a dry run prints what each
+    # check would do.
+    - name: Plan the mutation testing and the taint analysis
+      shell: bash
+      env:
+        MUTATION: ${{ inputs.mutation }}
+        MUTATION_MIN_COVERED_MSI: ${{ inputs.mutation-min-covered-msi }}
+        MUTATION_PATHS: ${{ inputs.mutation-paths }}
+        MUTATION_GIT_DIFF_BASE: ${{ inputs.mutation-git-diff-base }}
+        TAINT: ${{ inputs.taint }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/mutation.py" plan \
+          --mutation="$MUTATION" \
+          --min-covered-msi="$MUTATION_MIN_COVERED_MSI" \
+          --paths="$MUTATION_PATHS" \
+          --git-diff-base="$MUTATION_GIT_DIFF_BASE" \
+          --dry-run="$DRY_RUN"
+        python3 -I "$GITHUB_ACTION_PATH/scripts/taint.py" plan --taint="$TAINT" --dry-run="$DRY_RUN"
+
     # php-composer-setup comes from the same repository and commit as this
     # action. It validates its own inputs, sets up PHP and Composer, writes
     # composer-auth to the global Composer auth.json of the runner (outside
@@ -260,7 +341,7 @@ runs:
       with:
         php-version: ${{ inputs.php-version }}
         php-extensions: ${{ inputs.php-extensions }}
-        coverage: none
+        coverage: ${{ inputs.mutation == 'true' && 'pcov' || 'none' }}
         working-directory: ${{ inputs.path }}
         composer-auth: ${{ inputs.composer-auth }}
         dependency-versions: ${{ inputs.dependency-versions }}
@@ -336,3 +417,69 @@ runs:
       env:
         PLAN_FILE: ${{ steps.plan.outputs.plan-file }}
       run: python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" run --plan-file="$PLAN_FILE"
+
+    # After the checks. Infection and Psalm run from PHARs under RUNNER_TEMP,
+    # never from the vendor directory of the library. A temporary
+    # configuration (when the library has none) is written next to
+    # composer.json and removed after the run.
+    - name: Run the mutation testing on the changed lines
+      id: mutation
+      if: ${{ inputs.dry-run != 'true' && inputs.mutation == 'true' }}
+      shell: bash
+      env:
+        MUTATION: ${{ inputs.mutation }}
+        MUTATION_MIN_COVERED_MSI: ${{ inputs.mutation-min-covered-msi }}
+        MUTATION_PATHS: ${{ inputs.mutation-paths }}
+        MUTATION_GIT_DIFF_BASE: ${{ inputs.mutation-git-diff-base }}
+        LIBRARY_PATH: ${{ inputs.path }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/mutation.py" run \
+          --mutation="$MUTATION" \
+          --min-covered-msi="$MUTATION_MIN_COVERED_MSI" \
+          --paths="$MUTATION_PATHS" \
+          --git-diff-base="$MUTATION_GIT_DIFF_BASE" \
+          --library-dir="$GITHUB_WORKSPACE/$LIBRARY_PATH" \
+          --work-dir="$RUNNER_TEMP/php-library-check-mutation" \
+          --artifact-name=php-library-check-mutation \
+          --summary-file="$GITHUB_STEP_SUMMARY" \
+          --github-output="$GITHUB_OUTPUT"
+
+    # Also after a failed gate, so that the survivors can be read. Only the
+    # two logs of Infection, never the whole report directory.
+    - name: Upload the surviving mutants
+      if: ${{ !cancelled() && steps.mutation.outputs.mutation-report != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: php-library-check-mutation
+        path: |
+          ${{ steps.mutation.outputs.mutation-report }}/infection.json
+          ${{ steps.mutation.outputs.mutation-report }}/survivors.txt
+        if-no-files-found: ignore
+        overwrite: true
+
+    - name: Run the taint analysis
+      id: taint
+      if: ${{ inputs.dry-run != 'true' && inputs.taint == 'true' }}
+      shell: bash
+      env:
+        TAINT: ${{ inputs.taint }}
+        LIBRARY_PATH: ${{ inputs.path }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/taint.py" run \
+          --taint="$TAINT" \
+          --library-dir="$GITHUB_WORKSPACE/$LIBRARY_PATH" \
+          --library-path="$LIBRARY_PATH" \
+          --work-dir="$RUNNER_TEMP/php-library-check-taint" \
+          --artifact-name=php-library-check-taint \
+          --summary-file="$GITHUB_STEP_SUMMARY" \
+          --github-output="$GITHUB_OUTPUT"
+
+    # Only the SARIF report, never the whole report directory.
+    - name: Upload the taint analysis report
+      if: ${{ !cancelled() && steps.taint.outputs.taint-report != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: php-library-check-taint
+        path: ${{ steps.taint.outputs.taint-report }}/psalm-taint.sarif
+        if-no-files-found: ignore
+        overwrite: true

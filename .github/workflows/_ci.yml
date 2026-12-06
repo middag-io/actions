@@ -97,8 +97,8 @@ jobs:
       - name: Install zizmor
         if: ${{ !cancelled() }}
         env:
-          ZIZMOR_VERSION: 1.32.0
-          ZIZMOR_SHA256: bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b
+          ZIZMOR_VERSION: 1.33.1
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
         run: |
           archive="$RUNNER_TEMP/zizmor.tar.gz"
           curl -fsSL --retry 3 -o "$archive" \
@@ -361,7 +361,84 @@ jobs:
       allowed-packages: psr/*
       audit-blocking-severities: critical,high
       bc-check: true
+      mutation: true
+      mutation-paths: src/*=90
+      taint: true
       dry-run: true
+
+  # Red fixtures of the mutation and taint checks of php-library-check: each
+  # job runs the composite action for real (PHP, Composer, the pinned PHAR)
+  # on a fixture library that must fail, with continue-on-error on that step
+  # only. dry-run-checks then requires the failure and its outputs, so a
+  # check that stops failing is caught. The mutation fixture is diffed
+  # against the root commit of this repository, so that every line of the
+  # fixture counts as changed in any pull request.
+  # zizmor self-repository: "./" is the form of a step that runs a composite
+  # action of this repository; in this repository it resolves to the same
+  # commit as "$/", and actionlint accepts it.
+  dry-run-php-library-check-red-mutation:
+    name: dry-run-php-library-check-red-mutation
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.components), 'php-library-check') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.mutation.outcome }}
+      result: ${{ steps.mutation.outputs.mutation-result }}
+      survivors: ${{ steps.mutation.outputs.mutation-survivors }}
+    steps:
+      - name: Check out the repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the root commit
+        id: root
+        run: echo "commit=$(git rev-list --max-parents=0 HEAD | tail -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Run the mutation check on the surviving-mutant fixture
+        id: mutation
+        continue-on-error: true
+        uses: ./php-library-check # zizmor: ignore[self-repository]
+        with:
+          path: php-library-check/tests/fixtures/mutation-survivor
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          mutation: "true"
+          mutation-git-diff-base: ${{ steps.root.outputs.commit }}
+
+  dry-run-php-library-check-red-taint:
+    name: dry-run-php-library-check-red-taint
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.components), 'php-library-check') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.taint.outcome }}
+      result: ${{ steps.taint.outputs.taint-result }}
+      flows: ${{ steps.taint.outputs.taint-flows }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the taint analysis on the taint-flow fixture
+        id: taint
+        continue-on-error: true
+        uses: ./php-library-check # zizmor: ignore[self-repository]
+        with:
+          path: php-library-check/tests/fixtures/taint-flow
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          taint: "true"
 
   # Checks the outputs of every dry run in one job: one runner instead of
   # one per dry run. Each step runs only when its dry run succeeded; a
@@ -378,6 +455,8 @@ jobs:
       - dry-run-cloudflare-r2-reference-publish-php
       - dry-run-cloudflare-r2-reference-publish-typedoc
       - dry-run-php-library-check
+      - dry-run-php-library-check-red-mutation
+      - dry-run-php-library-check-red-taint
       - changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.components != '[]' }}
     runs-on: ubuntu-24.04
@@ -524,10 +603,45 @@ jobs:
           PHP_VERSIONS: ${{ needs.dry-run-php-library-check.outputs.php-versions }}
           BC_BREAKS: ${{ needs.dry-run-php-library-check.outputs.bc-breaks }}
           RELEASE_TAG_RESULT: ${{ needs.dry-run-php-library-check.outputs.release-tag-result }}
+          MUTATION_RESULT: ${{ needs.dry-run-php-library-check.outputs.mutation-result }}
+          TAINT_RESULT: ${{ needs.dry-run-php-library-check.outputs.taint-result }}
         run: |
           echo "php-versions=$PHP_VERSIONS bc-breaks=$BC_BREAKS release-tag-result=$RELEASE_TAG_RESULT"
+          echo "mutation-result=$MUTATION_RESULT taint-result=$TAINT_RESULT"
           if [ "$PHP_VERSIONS" != '["8.3","8.4","8.5"]' ] || [ -n "$BC_BREAKS" ] || [ "$RELEASE_TAG_RESULT" != "skip" ]; then
             echo '::error::dry-run outputs differ: expected php-versions=["8.3","8.4","8.5"], no bc-breaks and release-tag-result=skip'
+            exit 1
+          fi
+          if [ -n "$MUTATION_RESULT" ] || [ -n "$TAINT_RESULT" ]; then
+            echo '::error::dry-run outputs differ: the dry run must not run the mutation or taint checks'
+            exit 1
+          fi
+
+      # The red fixtures must fail: a surviving mutant fails the mutation
+      # gate, and the known taint flow is reported.
+      - name: php-library-check / Check that the mutation fixture fails the gate
+        if: ${{ !cancelled() && needs.dry-run-php-library-check-red-mutation.result == 'success' }}
+        env:
+          OUTCOME: ${{ needs.dry-run-php-library-check-red-mutation.outputs.outcome }}
+          RESULT: ${{ needs.dry-run-php-library-check-red-mutation.outputs.result }}
+          SURVIVORS: ${{ needs.dry-run-php-library-check-red-mutation.outputs.survivors }}
+        run: |
+          echo "outcome=$OUTCOME mutation-result=$RESULT mutation-survivors=$SURVIVORS"
+          if [ "$OUTCOME" != failure ] || [ "$RESULT" != fail ] || ! [ "$SURVIVORS" -gt 0 ] 2>/dev/null; then
+            echo '::error::the mutation fixture must fail: expected outcome=failure, mutation-result=fail and at least one surviving mutant'
+            exit 1
+          fi
+
+      - name: php-library-check / Check that the taint fixture reports its flow
+        if: ${{ !cancelled() && needs.dry-run-php-library-check-red-taint.result == 'success' }}
+        env:
+          OUTCOME: ${{ needs.dry-run-php-library-check-red-taint.outputs.outcome }}
+          RESULT: ${{ needs.dry-run-php-library-check-red-taint.outputs.result }}
+          FLOWS: ${{ needs.dry-run-php-library-check-red-taint.outputs.flows }}
+        run: |
+          echo "outcome=$OUTCOME taint-result=$RESULT taint-flows=$FLOWS"
+          if [ "$OUTCOME" != failure ] || [ "$RESULT" != fail ] || ! [ "$FLOWS" -gt 0 ] 2>/dev/null; then
+            echo '::error::the taint fixture must fail: expected outcome=failure, taint-result=fail and at least one taint flow'
             exit 1
           fi
 
@@ -545,6 +659,8 @@ jobs:
       - dry-run-cloudflare-r2-reference-publish-php
       - dry-run-cloudflare-r2-reference-publish-typedoc
       - dry-run-php-library-check
+      - dry-run-php-library-check-red-mutation
+      - dry-run-php-library-check-red-taint
       - dry-run-checks
     if: ${{ always() }}
     runs-on: ubuntu-24.04

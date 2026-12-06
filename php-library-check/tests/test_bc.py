@@ -11,6 +11,7 @@ Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
 import argparse
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -450,6 +451,28 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("[BC]", report)
         self.assertNotIn("Engine", report)
         self.assertNotIn("Helper#help", report)
+
+
+class WorkflowCommandTest(unittest.TestCase):
+    def test_tool_text_is_printed_with_the_workflow_commands_stopped(self):
+        texts = []
+        for _ in range(2):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                bc.print_untrusted("line\n::error::injected\n::endgroup::")
+            texts.append(out.getvalue())
+        tokens = []
+        for text in texts:
+            lines = text.splitlines()
+            match = re.fullmatch(r"::stop-commands::([0-9a-f]{32})", lines[0])
+            self.assertIsNotNone(match, text)
+            self.assertEqual(lines[1:4], ["line", "::error::injected", "::endgroup::"])
+            self.assertEqual(lines[4], f"::{match.group(1)}::")
+            tokens.append(match.group(1))
+        self.assertNotEqual(tokens[0], tokens[1])
+
+    def test_a_message_stays_one_command(self):
+        self.assertEqual(bc.escape_data("a\r\n::error::b 100%"), "a%0D%0A::error::b 100%25")
 
 
 if __name__ == "__main__":

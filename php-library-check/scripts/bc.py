@@ -377,12 +377,29 @@ def install_roave(work: Path) -> Path:
     return project
 
 
+def escape_data(value: str) -> str:
+    """The message of a workflow command: "%" and line breaks escaped, so that it stays one command."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def print_untrusted(text: str) -> None:
+    """Prints text derived from the output of a tool with the workflow commands stopped.
+
+    No line of it can then run as a workflow command (an annotation, a mask,
+    a group). The token is random for each call, so the text cannot end the
+    pause itself.
+    """
+    token = os.urandom(16).hex()
+    print(f"::stop-commands::{token}", flush=True)
+    print(text, flush=True)
+    print(f"::{token}::", flush=True)
+
+
 def run_roave(project: Path, repo: Path, baseline: str) -> tuple[int, str]:
     command = ["php", str(project / ROAVE_BINARY), f"--from={baseline}", "--to=HEAD", "--format=markdown"]
     print(f"::group::{' '.join(command)}", flush=True)
     result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
-    print(result.stdout, end="", flush=True)
-    print(result.stderr, end="", file=sys.stderr, flush=True)
+    print_untrusted(result.stdout + result.stderr)
     print("::endgroup::", flush=True)
     return result.returncode, result.stdout
 
@@ -426,7 +443,7 @@ def command_run(args: argparse.Namespace) -> int:
         report_path.write_text(f"## Backward-compatibility check (@api)\n\n{message}\n", encoding="utf-8")
         append_summary(args.summary_file, report_path.read_text(encoding="utf-8"))
         write_outputs(args.github_output, {"bc-report": str(report_path)})
-        print(f"::error::{message}", flush=True)
+        print(f"::error::{escape_data(message)}", flush=True)
         return 1
     filtered = filter_roave_output(output, api)
     report = render_report(baseline, mode, filtered)
@@ -435,7 +452,7 @@ def command_run(args: argparse.Namespace) -> int:
     write_outputs(args.github_output, {
         "bc-report": str(report_path), "bc-baseline": baseline, "bc-mode": mode, "bc-breaks": str(filtered.kept),
     })
-    print(report, flush=True)
+    print_untrusted(report)
     if filtered.kept and mode == "block":
         print(f"::error::{filtered.kept} @api break(s) against {baseline}", flush=True)
         return 1
@@ -466,7 +483,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return {"plan": command_plan, "run": command_run}[args.command](args)
     except BcError as error:
-        print(f"::error::{error}", flush=True)
+        print(f"::error::{escape_data(str(error))}", flush=True)
         return 1
 
 
