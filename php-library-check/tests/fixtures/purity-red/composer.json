@@ -1,0 +1,15 @@
+{
+    "name": "example/purity-red",
+    "description": "Fixture of the php-library-ci workflow: a package that must fail the purity check (one unlisted require, one unlisted import; the host API import is allowed).",
+    "type": "library",
+    "license": "Apache-2.0",
+    "require": {
+        "php": ">=8.2",
+        "example-vendor/unlisted": "^1.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Example\\PurityRed\\": "src/"
+        }
+    }
+}

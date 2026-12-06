@@ -363,7 +363,7 @@ jobs:
         Host\Api
         host_*
       purity-install: true
-      purity-red-fixture: php-library-check/tests/fixtures/basic
+      purity-red-fixture: php-library-check/tests/fixtures/purity-red
       purity-red-fixture-violations: 2
       expect-majors-highest: psr/log:3
       expect-majors-lowest: psr/log:1
@@ -450,6 +450,49 @@ jobs:
           test-script: ""
           taint: "true"
 
+  # Red fixture of the purity-red-fixture job of php-library-ci, run for real:
+  # the purity check on a fixture that requires and imports an unlisted
+  # vendor (and imports an allowed host API namespace) must fail with exactly
+  # two violations; php-library-ci-check in red-fixture mode decides, as the
+  # workflow does. continue-on-error is on the check step only.
+  # zizmor self-repository: see the jobs above.
+  dry-run-php-library-check-red-purity:
+    name: dry-run-php-library-check-red-purity
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.components), 'php-library-check') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.purity.outcome }}
+      violations: ${{ steps.purity.outputs.violations }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the purity check on the purity-red fixture
+        id: purity
+        continue-on-error: true
+        uses: ./php-oss-purity-check # zizmor: ignore[self-repository]
+        with:
+          path: php-library-check/tests/fixtures/purity-red
+          allowed-packages: psr/*
+          allowed-namespaces: |
+            Host\Api
+            host_*
+          source-directories: src
+
+      - name: Require the failure of the fixture
+        uses: ./php-library-ci-check # zizmor: ignore[self-repository]
+        with:
+          mode: red-fixture
+          step-outcome: ${{ steps.purity.outcome }}
+          violations: ${{ steps.purity.outputs.violations }}
+          expected-violations: "2"
+
   # Checks the outputs of every dry run in one job: one runner instead of
   # one per dry run. Each step runs only when its dry run succeeded; a
   # failed or cancelled dry run fails ci-gate by itself. The job is skipped
@@ -467,6 +510,7 @@ jobs:
       - dry-run-php-library-check
       - dry-run-php-library-check-red-mutation
       - dry-run-php-library-check-red-taint
+      - dry-run-php-library-check-red-purity
       - changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.components != '[]' }}
     runs-on: ubuntu-24.04
@@ -655,6 +699,18 @@ jobs:
             exit 1
           fi
 
+      - name: php-library-check / Check that the purity fixture reports its two violations
+        if: ${{ !cancelled() && needs.dry-run-php-library-check-red-purity.result == 'success' }}
+        env:
+          OUTCOME: ${{ needs.dry-run-php-library-check-red-purity.outputs.outcome }}
+          VIOLATIONS: ${{ needs.dry-run-php-library-check-red-purity.outputs.violations }}
+        run: |
+          echo "outcome=$OUTCOME violations=$VIOLATIONS"
+          if [ "$OUTCOME" != failure ] || [ "$VIOLATIONS" != 2 ]; then
+            echo '::error::the purity fixture must fail: expected outcome=failure and violations=2'
+            exit 1
+          fi
+
   ci-gate:
     name: ci-gate
     needs:
@@ -671,6 +727,7 @@ jobs:
       - dry-run-php-library-check
       - dry-run-php-library-check-red-mutation
       - dry-run-php-library-check-red-taint
+      - dry-run-php-library-check-red-purity
       - dry-run-checks
     if: ${{ always() }}
     runs-on: ubuntu-24.04
