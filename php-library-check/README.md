@@ -393,7 +393,7 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `purity` | `true` | Run the `purity` job. With `true`, `allowed-packages` must be set, otherwise the job fails with a message that says so. Set `false` to opt out on purpose. |
 | `allowed-packages` | empty | Globs of the vendors and packages the library may depend on at runtime (`php-oss-purity-check`). Required while `purity` is `true`. |
 | `allowed-namespaces` | empty | Namespaces of a host API that is not a Composer package (`Host\Api`, or a glob such as `host_*`), allowed in the PHP sources by `purity` and `purity-red-fixture`. Never widens the `composer.json` and `composer.lock` checks. |
-| `purity-install` | `false` | Resolve the dependencies with Composer before `purity` scans (locked versions, or the platform pin without a lock). |
+| `purity-install` | `false` | Resolve the dependencies with Composer before `purity` scans (locked versions, or the platform pin without a lock). Public dependencies only: `purity` never receives `composer-auth`. |
 | `purity-red-fixture` | empty | Directory of a fixture package, relative to the checkout, that must fail the purity check with the same allowlist. Set, the `purity-red-fixture` job runs and `ci-required` needs it. |
 | `purity-red-fixture-violations` | `0` | Exact number of violations the fixture must give; `0` accepts any number from 1. |
 | `docs-only-paths` | empty | Glob patterns of documentation files, separated by commas or new lines (`docs/**`, `**/*.md`). A pull request that changes only matching files skips `checks`, `lowest`, `highest`, `mutation` and `taint`; `ci-required` still reports success. Empty: every pull request runs everything. |

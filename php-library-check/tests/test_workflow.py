@@ -171,7 +171,7 @@ class PhpLibraryCiTest(unittest.TestCase):
 
     def test_the_secret_appears_only_in_the_with_of_a_step(self):
         secret_lines = [line for line in self.lines if "secrets." in line]
-        self.assertEqual(len(secret_lines), 7)
+        self.assertEqual(len(secret_lines), 6)
         for line in secret_lines:
             self.assertEqual(
                 line.strip(),
@@ -270,6 +270,8 @@ class PhpLibraryCiTest(unittest.TestCase):
         purity = "\n".join(self.jobs["purity"])
         self.assertIn("allowed-namespaces: ${{ inputs.allowed-namespaces }}", purity)
         self.assertIn("if: ${{ inputs.purity-install }}", purity)
+        self.assertNotIn("secrets.", purity)
+        self.assertNotIn("secrets.", "\n".join(self.jobs["purity-red-fixture"]))
         red = self.jobs["purity-red-fixture"]
         self.assertIn("    if: ${{ inputs.purity && inputs.purity-red-fixture != '' }}", red)
         self.assertIn("        continue-on-error: true", red)

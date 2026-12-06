@@ -138,7 +138,7 @@ on:
         required: false
         default: ""
       purity-install:
-        description: Resolve the dependencies with Composer (on static-checks-php, locked versions or the platform pin) before the purity job scans, so that a library without a committed composer.lock has its runtime packages checked too.
+        description: Resolve the dependencies with Composer (on static-checks-php, locked versions or the platform pin) before the purity job scans, so that a library without a committed composer.lock has its runtime packages checked too. Public dependencies only; the composer-auth secret is never passed to the purity job.
         type: boolean
         required: false
         default: false
@@ -438,9 +438,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    concurrency:
-      group: php-library-ci-purity-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Check out the library
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -454,7 +451,6 @@ jobs:
           php-version: ${{ inputs.static-checks-php }}
           php-extensions: ${{ inputs.php-extensions }}
           working-directory: ${{ inputs.path }}
-          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
       - name: Check the OSS purity
