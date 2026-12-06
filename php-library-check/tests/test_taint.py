@@ -129,6 +129,15 @@ class ConfigTest(unittest.TestCase):
                 self.assertIn("--ignore-baseline", taint.psalm_command(Path("p"), config, Path("s")))
 
 
+class FixtureLockTest(unittest.TestCase):
+    def test_the_red_fixture_has_a_lock_without_packages(self):
+        composer = json.loads((FIXTURES / "taint-flow" / "composer.json").read_text(encoding="utf-8"))
+        lock = json.loads((FIXTURES / "taint-flow" / "composer.lock").read_text(encoding="utf-8"))
+        self.assertRegex(lock["content-hash"], r"^[0-9a-f]{32}$")
+        self.assertEqual((lock["packages"], lock["packages-dev"]), ([], []))
+        self.assertEqual(lock["platform"], {"php": composer["require"]["php"]})
+
+
 class SarifTest(unittest.TestCase):
     def read(self, text):
         with tempfile.TemporaryDirectory() as tmp:

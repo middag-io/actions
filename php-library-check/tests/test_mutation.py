@@ -277,6 +277,20 @@ class GateTest(unittest.TestCase):
         self.assertTrue(gate.passed)
 
 
+class FixtureLockTest(unittest.TestCase):
+    def test_the_red_fixture_installs_from_its_lock(self):
+        # The red job runs composer install from this lock: phpunit ^12, as
+        # composer.json declares, for PHP 8.3 and later.
+        composer = json.loads((FIXTURES / "mutation-survivor" / "composer.json").read_text(encoding="utf-8"))
+        lock = json.loads((FIXTURES / "mutation-survivor" / "composer.lock").read_text(encoding="utf-8"))
+        self.assertRegex(lock["content-hash"], r"^[0-9a-f]{32}$")
+        self.assertEqual(lock["packages"], [])
+        self.assertEqual(lock["platform"], {"php": composer["require"]["php"]})
+        versions = {package["name"]: package["version"] for package in lock["packages-dev"]}
+        self.assertEqual(composer["require-dev"], {"phpunit/phpunit": "^12.0"})
+        self.assertRegex(versions["phpunit/phpunit"], r"^12\.\d+\.\d+$")
+
+
 class RunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
