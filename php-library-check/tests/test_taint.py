@@ -116,9 +116,14 @@ class ConfigTest(unittest.TestCase):
 
     def test_the_command_runs_the_taint_analysis_with_a_sarif_report(self):
         command = taint.psalm_command(Path("/t/psalm.phar"), Path("/l/.cfg.xml"), Path("/r/out.sarif"))
-        self.assertEqual(command, ["php", "/t/psalm.phar", "--config=.cfg.xml", "--taint-analysis", "--no-cache",
-                                   "--no-progress", "--report=/r/out.sarif"])
+        self.assertEqual(command, ["php", "/t/psalm.phar", "--config=.cfg.xml", "--taint-analysis", "--ignore-baseline",
+                                   "--no-cache", "--no-progress", "--report=/r/out.sarif"])
         self.assertNotIn("--config", " ".join(taint.psalm_command(Path("p"), None, Path("s"))))
+
+    def test_the_baseline_of_the_library_never_hides_a_flow(self):
+        for config in (Path("/l/.cfg.xml"), None):
+            with self.subTest(config=config):
+                self.assertIn("--ignore-baseline", taint.psalm_command(Path("p"), config, Path("s")))
 
 
 class SarifTest(unittest.TestCase):

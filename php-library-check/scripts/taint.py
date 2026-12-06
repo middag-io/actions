@@ -18,7 +18,7 @@ are its own static checks. A failure of Psalm itself (an exit status other
 than 0 and 2, or no readable SARIF report) fails the job.
 
 The library's own Psalm configuration (psalm.xml or psalm.xml.dist) is used
-when it has one. Otherwise a temporary configuration is written next to
+when it has one, without its error baseline (--ignore-baseline). Otherwise a temporary configuration is written next to
 composer.json, with the autoload directories of composer.json as project
 files, and removed afterwards.
 
@@ -146,7 +146,9 @@ def write_config(library_dir: Path) -> Path | None:
 
 
 def psalm_command(phar: Path, config: Path | None, sarif: Path) -> list[str]:
-    command = ["php", str(phar), "--taint-analysis", "--no-cache", "--no-progress", f"--report={sarif}"]
+    # --ignore-baseline: an errorBaseline of the library's configuration
+    # would otherwise hide every taint flow that it lists.
+    command = ["php", str(phar), "--taint-analysis", "--ignore-baseline", "--no-cache", "--no-progress", f"--report={sarif}"]
     if config is not None:
         command.insert(2, f"--config={config.name}")
     return command
