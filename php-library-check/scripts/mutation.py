@@ -63,6 +63,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -542,6 +543,24 @@ def append_summary(path: str, text: str) -> None:
             handle.write(text + "\n")
 
 
+def escape_data(value: str) -> str:
+    """The message of a workflow command: "%" and line breaks escaped, so that it stays one command."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def print_untrusted(text: str) -> None:
+    """Prints text derived from the output of a tool with the workflow commands stopped.
+
+    No line of it can then run as a workflow command (an annotation, a mask,
+    a group). The token is random for each call, so the text cannot end the
+    pause itself.
+    """
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}", flush=True)
+    print(text, flush=True)
+    print(f"::{token}::", flush=True)
+
+
 def run_infection(command: Sequence[str], cwd: Path) -> int:
     print(f"::group::{' '.join(command)}", flush=True)
     result = subprocess.run(list(command), cwd=cwd, check=False)
@@ -679,7 +698,7 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         message = f"Mutation testing could not run: {error}"
         append_summary(args.summary_file, f"## Mutation testing (Infection)\n\n{message}\n")
         write_outputs(args.github_output, {"mutation-result": "error", "mutation-report": str(report_dir)})
-        print(f"::error::{message}", flush=True)
+        print(f"::error::{escape_data(message)}", flush=True)
         return 1
     finally:
         if config is not None:
@@ -690,9 +709,9 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         "mutation-survivors": str(outcome.survivors), "mutation-uncovered": str(outcome.uncovered),
         "mutation-report": str(report_dir),
     })
-    print(outcome.summary, flush=True)
+    print_untrusted(outcome.summary)
     if outcome.warning:
-        print(f"::warning::{outcome.warning}", flush=True)
+        print(f"::warning::{escape_data(outcome.warning)}", flush=True)
     if outcome.result == "fail":
         print(f"::error::Mutation testing failed: {describe(options)} not reached", flush=True)
         return 1
@@ -723,7 +742,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return {"plan": command_plan, "run": command_run}[args.command](args)
     except MutationError as error:
-        print(f"::error::{error}", flush=True)
+        print(f"::error::{escape_data(str(error))}", flush=True)
         return 1
 
 

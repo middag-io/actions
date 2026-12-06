@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import secrets
 import subprocess
 import sys
 import time
@@ -293,6 +294,24 @@ def escape_annotation(value: str) -> str:
     return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
 
 
+def escape_data(value: str) -> str:
+    """The message of a workflow command: "%" and line breaks escaped, so that it stays one command."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def print_untrusted(text: str) -> None:
+    """Prints text derived from the output of a tool with the workflow commands stopped.
+
+    No line of it can then run as a workflow command (an annotation, a mask,
+    a group). The token is random for each call, so the text cannot end the
+    pause itself.
+    """
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}", flush=True)
+    print(text, flush=True)
+    print(f"::{token}::", flush=True)
+
+
 def annotation_path(library_path: str, path: str) -> str:
     """The path of a file relative to the checkout, for an annotation."""
     base = PurePosixPath(library_path)
@@ -362,7 +381,7 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         message = f"The taint analysis could not run: {error}"
         append_summary(args.summary_file, f"## Taint analysis (Psalm)\n\n{message}\n")
         write_outputs(args.github_output, {"taint-result": "error", "taint-report": str(report_dir)})
-        print(f"::error::{message}", flush=True)
+        print(f"::error::{escape_data(message)}", flush=True)
         return 1
     finally:
         if config is not None:
@@ -373,11 +392,10 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
     write_outputs(args.github_output, {
         "taint-result": "fail" if flows else "pass", "taint-flows": str(len(flows)), "taint-report": str(report_dir),
     })
-    print(summary, flush=True)
+    print_untrusted(summary)
     for issue in flows:
         location = f"file={escape_annotation(annotation_path(args.library_path, issue.path))},line={issue.line}"
-        message = f"{issue.rule}: {issue.message}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::error {location}::{message}", flush=True)
+        print(f"::error {location}::{escape_data(f'{issue.rule}: {issue.message}')}", flush=True)
     if flows:
         print(f"::error::Taint analysis found {len(flows)} taint flow(s)", flush=True)
         return 1
@@ -406,7 +424,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return {"plan": command_plan, "run": command_run}[args.command](args)
     except TaintError as error:
-        print(f"::error::{error}", flush=True)
+        print(f"::error::{escape_data(str(error))}", flush=True)
         return 1
 
 

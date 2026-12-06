@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -555,6 +556,8 @@ class RunTest(unittest.TestCase):
                 self.assertEqual((values["mutation-result"], values["mutation-survivors"]), ("no-mutants", "0"))
                 self.assertIn("::warning::Infection generated no mutant although the diff changes 2 PHP file(s) under "
                               "the source directories (src/Discount.php, src/New.php)", text)
+                token = re.search(r"^::stop-commands::([0-9a-f]{32})$", text, re.M).group(1)
+                self.assertLess(text.index(f"\n::{token}::\n"), text.index("::warning::"))
                 self.assertIn("source.excludes", (self.tmp / "summary.md").read_text(encoding="utf-8"))
 
     def test_no_mutant_with_a_failure_of_infection_is_an_error(self):
@@ -593,6 +596,28 @@ class RunTest(unittest.TestCase):
         status, _ = self.run_check(self.runner(), mutation="false", git_diff_base="")
         self.assertEqual(status, 0)
         self.assertEqual(outputs(self.tmp), {})
+
+
+class WorkflowCommandTest(unittest.TestCase):
+    def test_tool_text_is_printed_with_the_workflow_commands_stopped(self):
+        texts = []
+        for _ in range(2):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                mutation.print_untrusted("line\n::error::injected\n::endgroup::")
+            texts.append(out.getvalue())
+        tokens = []
+        for text in texts:
+            lines = text.splitlines()
+            match = re.fullmatch(r"::stop-commands::([0-9a-f]{32})", lines[0])
+            self.assertIsNotNone(match, text)
+            self.assertEqual(lines[1:4], ["line", "::error::injected", "::endgroup::"])
+            self.assertEqual(lines[4], f"::{match.group(1)}::")
+            tokens.append(match.group(1))
+        self.assertNotEqual(tokens[0], tokens[1])
+
+    def test_a_message_stays_one_command(self):
+        self.assertEqual(mutation.escape_data("a\r\n::error::b 100%"), "a%0D%0A::error::b 100%25")
 
 
 if __name__ == "__main__":

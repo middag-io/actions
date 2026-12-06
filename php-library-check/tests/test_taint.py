@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -316,6 +317,24 @@ class RunTest(unittest.TestCase):
         self.assertIn("| TaintedHtml | `src/Greeter.php:16` | Detected tainted HTML |", summary)
         self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
         self.assertEqual(self.opener.calls, [taint.PSALM_URL])
+        # The summary, from the messages of Psalm, is echoed with the
+        # workflow commands stopped; the annotations come after the pause.
+        token = re.search(r"^::stop-commands::([0-9a-f]{32})$", text, re.M).group(1)
+        start, end = text.index(f"::stop-commands::{token}"), text.index(f"\n::{token}::\n")
+        self.assertIn("## Taint analysis (Psalm)", text[start:end])
+        self.assertGreater(text.index("::error file="), end)
+
+    def test_a_flow_message_cannot_inject_a_workflow_command(self):
+        sarif = json.dumps({"runs": [{"results": [{"ruleId": "TaintedSql", "level": "error",
+                                                   "message": {"text": "x\n::add-mask::y\r\n::error::z 5%"}}]}]})
+        status, text = self.run_check(self.runner(sarif=sarif))
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=libs/example,line=0::TaintedSql: x%0A::add-mask::y%0D%0A::error::z 5%25", text)
+        # Outside the pause, no line of the output comes from the message.
+        token = re.search(r"^::stop-commands::([0-9a-f]{32})$", text, re.M).group(1)
+        outside = text[:text.index(f"::stop-commands::{token}")] + text[text.index(f"\n::{token}::\n"):]
+        self.assertNotIn("\n::add-mask::", outside)
+        self.assertNotIn("\n::error::z", outside)
 
     def test_a_flow_at_info_level_fails(self):
         status, text = self.run_check(self.runner(sarif=RECORDED_INFO_SARIF))
@@ -395,6 +414,28 @@ class RunTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(self.commands, [])
         self.assertEqual(outputs(self.tmp), {})
+
+
+class WorkflowCommandTest(unittest.TestCase):
+    def test_tool_text_is_printed_with_the_workflow_commands_stopped(self):
+        texts = []
+        for _ in range(2):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                taint.print_untrusted("line\n::error::injected\n::endgroup::")
+            texts.append(out.getvalue())
+        tokens = []
+        for text in texts:
+            lines = text.splitlines()
+            match = re.fullmatch(r"::stop-commands::([0-9a-f]{32})", lines[0])
+            self.assertIsNotNone(match, text)
+            self.assertEqual(lines[1:4], ["line", "::error::injected", "::endgroup::"])
+            self.assertEqual(lines[4], f"::{match.group(1)}::")
+            tokens.append(match.group(1))
+        self.assertNotEqual(tokens[0], tokens[1])
+
+    def test_a_message_stays_one_command(self):
+        self.assertEqual(taint.escape_data("a\r\n::error::b 100%"), "a%0D%0A::error::b 100%25")
 
 
 if __name__ == "__main__":
