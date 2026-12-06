@@ -260,17 +260,70 @@ class GateTest(unittest.TestCase):
         self.assertTrue(mutation.matches("src/*", "src/A/B.php"))
         self.assertFalse(mutation.matches("src/*.php", "lib/A.php"))
 
+    def library(self, tmp, autoload='{"psr-4": {"A\\\\": "src/"}}'):
+        library = Path(tmp)
+        for name in ("src/Security/Token.php", "src/Security/README.md", "tests/TokenTest.php", "vendor/lib/A.php",
+                     "lib/B.php", "Root.php"):
+            (library / name).parent.mkdir(parents=True, exist_ok=True)
+            (library / name).write_text("<?php\n", encoding="utf-8")
+        (library / "composer.json").write_text(f'{{"autoload": {autoload}}}', encoding="utf-8")
+        return library
+
+    def unmatched(self, library, paths):
+        return mutation.unmatched_globs(mutation.parse_options("true", "80", paths, "origin/main"), library)
+
     def test_a_glob_must_match_a_file_of_the_library(self):
         with tempfile.TemporaryDirectory() as tmp:
-            library = Path(tmp)
-            (library / "src" / "Security").mkdir(parents=True)
-            (library / "src" / "Security" / "Token.php").write_text("<?php\n", encoding="utf-8")
-            (library / "vendor" / "lib").mkdir(parents=True)
-            (library / "vendor" / "lib" / "A.php").write_text("<?php\n", encoding="utf-8")
-            options = mutation.parse_options(
-                "true", "80", "src/Security/*=95\nsrc/*.php=90\nsrc/security/*=90\nvendor/*=90\nlib/*=90", "origin/main")
-            self.assertEqual(mutation.unmatched_globs(options, library), ["src/security/*", "vendor/*", "lib/*"])
-            self.assertEqual(mutation.unmatched_globs(mutation.parse_options("true", "80", "", "origin/main"), library), [])
+            library = self.library(tmp)
+            self.assertEqual(
+                self.unmatched(library, "src/Security/*=95\nsrc/*.php=90\nsrc/security/*=90\nvendor/*=90\nlib/*=90"),
+                ["src/security/*", "vendor/*", "lib/*"])
+            self.assertEqual(self.unmatched(library, ""), [])
+
+    def test_a_glob_must_match_a_php_file_under_the_source_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = self.library(tmp)
+            (library / "composer.json").write_text('{"autoload": {"psr-4": {"A\\\\": "src/"}}}', encoding="utf-8")
+            self.assertEqual(
+                self.unmatched(library, "tests/*=100\ncomposer.json=100\nsrc/Security/README.md=100\nRoot.php=100\n*Token.php=100"),
+                ["tests/*", "composer.json", "src/Security/README.md", "Root.php"])
+
+    def test_the_autoload_root_covers_the_library_but_vendor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = self.library(tmp, autoload='{"psr-4": {"A\\\\": ""}}')
+            self.assertEqual(self.unmatched(library, "Root.php=100\ntests/*=100\nvendor/*=100\ncomposer.json=100"),
+                             ["vendor/*", "composer.json"])
+
+    def test_the_infection_configuration_of_the_library_sets_the_source_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = self.library(tmp)
+            (library / "infection.json5.dist").write_text("""{
+                // JSON5, as Infection reads it
+                $schema: 'vendor/infection/infection/resources/schema.json',
+                source: {directories: ['./lib/', "src/Security"], excludes: [],},
+                timeout: 1e1,
+                /* minMsi: 50, */
+            }""", encoding="utf-8")
+            self.assertEqual(mutation.source_directories(library), ["lib", "src/Security"])
+            self.assertEqual(self.unmatched(library, "lib/*=100\nsrc/Security/*=100\nsrc/Other/*=100"), ["src/Other/*"])
+            (library / "infection.json").write_text('{"source": {"directories": ["tests"]}}', encoding="utf-8")
+            self.assertEqual(mutation.source_directories(library), ["tests"])
+
+    def test_an_unreadable_infection_configuration_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = self.library(tmp)
+            for text, error in (("{source: {directories: [", "not readable JSON5"), ("{'source': {}}", "no source.directories"),
+                                ('{"source": {"directories": []}}', "no source.directories"), ("/* open", "not readable JSON5")):
+                with self.subTest(text=text):
+                    (library / "infection.json5").write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(mutation.MutationError, f"infection.json5 of the library .*{error}"):
+                        self.unmatched(library, "src/*=90")
+            self.assertEqual(self.unmatched(library, ""), [])
+
+    def test_json5_keeps_the_strings_intact(self):
+        text = """{'a': 'it\\'s "x" // not a comment', b: "/* kept */", c: [1, 2,], d: true, e: null,}"""
+        self.assertEqual(json.loads(mutation.json5_to_json(text)),
+                         {"a": "it's \"x\" // not a comment", "b": "/* kept */", "c": [1, 2], "d": True, "e": None})
 
     def test_the_threshold_is_inclusive(self):
         gate = mutation.Gate("x", 50.0, mutation.Score(detected=1, escaped=1))
@@ -377,7 +430,7 @@ class RunTest(unittest.TestCase):
     def test_a_glob_that_matches_no_file_is_an_error(self):
         status, text = self.run_check(self.runner(), paths="src/Discount.php=50\nsrc/Typo/*=90")
         self.assertEqual(status, 1)
-        self.assertIn("mutation-paths: no file of the library (relative to path) matches 'src/Typo/*'", text)
+        self.assertIn("mutation-paths: no PHP file under the Infection source directories (src, relative to path) matches 'src/Typo/*'", text)
         self.assertEqual(outputs(self.tmp)["mutation-result"], "error")
         self.assertEqual(self.commands, [])
         self.assertEqual(self.opener.calls, [])

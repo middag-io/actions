@@ -23,8 +23,10 @@ mutation-paths: one "<glob>=<msi>" item per line (commas also separate
 items). The glob is matched with fnmatch against the path of the mutated
 file relative to the library directory; "*" also matches "/". The covered
 MSI of the mutants of the files that match must reach <msi>. A glob that
-matches no file of the library (outside vendor and .git) fails the run with
-the result error. Example:
+matches no *.php file under the Infection source directories (source.directories
+of the library's Infection configuration, else the autoload directories of
+composer.json; vendor and .git excluded) fails the run with the result
+error, so tests/* or composer.json is refused. Example:
 
   src/Security/*=95
   src/Crypto/*.php=100
@@ -316,27 +318,116 @@ def matches(glob: str, path: str) -> bool:
 
 # Directories of the library root that hold no source of its own.
 UNMATCHED_SKIP = (".git", "vendor")
+JSON5_IDENTIFIER_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+JSON5_NUMBER_RE = re.compile(r"[0-9][0-9.eE+-]*")
+
+
+def json5_to_json(text: str) -> str:
+    """The JSON of a JSON5 document, for the subset an Infection configuration uses.
+
+    Removes comments and trailing commas, quotes identifier keys and turns
+    single-quoted strings into double-quoted ones. Anything else of JSON5 is
+    left as is, so json.loads refuses it.
+    """
+    tokens: list[str] = []
+    index, length = 0, len(text)
+    while index < length:
+        char = text[index]
+        if char in "\"'":
+            end, body = index + 1, []
+            while end < length and text[end] != char:
+                if text[end] == "\\" and end + 1 < length:
+                    pair = text[end:end + 2]
+                    body.append("'" if pair == "\\'" else pair)
+                    end += 2
+                    continue
+                body.append('\\"' if text[end] == '"' else text[end])
+                end += 1
+            if end >= length:
+                raise ValueError("unterminated string")
+            tokens.append('"' + "".join(body) + '"')
+            index = end + 1
+        elif text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = length if newline < 0 else newline
+        elif text.startswith("/*", index):
+            close = text.find("*/", index + 2)
+            if close < 0:
+                raise ValueError("unterminated comment")
+            index = close + 2
+        elif (number := JSON5_NUMBER_RE.match(text, index)) is not None:
+            tokens.append(number.group(0))
+            index = number.end()
+        elif (word := JSON5_IDENTIFIER_RE.match(text, index)) is not None:
+            value = word.group(0)
+            tokens.append(value if value in ("true", "false", "null") else json.dumps(value))
+            index = word.end()
+        else:
+            tokens.append(char)
+            index += 1
+    kept: list[str] = []
+    for position, token in enumerate(tokens):
+        if token == ",":
+            following = next((item for item in tokens[position + 1:] if not item.isspace()), "")
+            if following in ("}", "]"):
+                continue
+        kept.append(token)
+    return "".join(kept)
+
+
+def source_directories(library_dir: Path) -> list[str]:
+    """The directories Infection mutates, relative to the library directory.
+
+    source.directories of the library's Infection configuration (the first of
+    LIBRARY_CONFIGS that exists, as Infection picks it), or the autoload
+    directories of composer.json, as in the generated configuration.
+    """
+    for name in LIBRARY_CONFIGS:
+        path = library_dir / name
+        if not path.is_file():
+            continue
+        try:
+            config = json.loads(json5_to_json(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            raise MutationError(f"{name} of the library is not readable JSON5: {error}") from None
+        source = config.get("source") if isinstance(config, dict) else None
+        directories = source.get("directories") if isinstance(source, dict) else None
+        if not isinstance(directories, list) or not directories or not all(isinstance(item, str) for item in directories):
+            raise MutationError(f"{name} of the library has no source.directories list")
+        found: list[str] = []
+        for item in directories:
+            directory = os.path.normpath(item.strip()) if item.strip() else "."
+            if directory not in found:
+                found.append(directory)
+        return found
+    return autoload_directories(library_dir)
 
 
 def unmatched_globs(options: Options, library_dir: Path) -> list[str]:
-    """The mutation-paths globs that match no file of the library (outside vendor and .git).
+    """The mutation-paths globs that match no PHP file that Infection can mutate.
 
-    Same matching as the gate: fnmatchcase on the path relative to the
-    library directory. A glob that matches no file is a typo or a moved
-    directory, and its threshold would never apply.
+    The candidates are the *.php files under the source directories of
+    Infection (source_directories; vendor and .git of the library root
+    excluded). Same matching as the gate: fnmatchcase on the path relative
+    to the library directory. A glob that matches no candidate (a typo, a
+    moved directory, tests/* or composer.json) would never apply its
+    threshold, so it is an error.
     """
     pending = [glob for glob, _ in options.paths]
     if not pending:
         return []
-    for root, dirs, files in os.walk(library_dir):
-        relative = Path(root).relative_to(library_dir)
-        if relative == Path("."):
-            dirs[:] = [name for name in dirs if name not in UNMATCHED_SKIP]
-        for name in files:
-            path = (relative / name).as_posix()
-            pending = [glob for glob in pending if not matches(glob, path)]
-            if not pending:
-                return []
+    for directory in source_directories(library_dir):
+        for root, dirs, files in os.walk(library_dir / directory):
+            relative = Path(os.path.relpath(root, library_dir))
+            if relative == Path("."):
+                dirs[:] = [name for name in dirs if name not in UNMATCHED_SKIP]
+            for name in files:
+                if not name.endswith(".php"):
+                    continue
+                path = (relative / name).as_posix()
+                pending = [glob for glob in pending if not matches(glob, path)]
+                if not pending:
+                    return []
     return pending
 
 
@@ -474,7 +565,8 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         missing = unmatched_globs(options, library_dir)
         if missing:
             raise MutationError(
-                "input mutation-paths: no file of the library (relative to path) matches "
+                "input mutation-paths: no PHP file under the Infection source directories "
+                f"({', '.join(source_directories(library_dir))}, relative to path) matches "
                 + ", ".join(repr(glob) for glob in missing)
             )
         phar = download(INFECTION_URL, work / "infection.phar", INFECTION_SHA256, opener)
