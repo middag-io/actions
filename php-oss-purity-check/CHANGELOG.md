@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.1](https://github.com/middag-io/actions/compare/php-oss-purity-check-v1.0.0...php-oss-purity-check-v1.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **php-oss-purity-check:** refuse an allowed-namespaces entry that starts with a wildcard ([9abf15f](https://github.com/middag-io/actions/commit/9abf15f4eea01292889a44ebb9a6f56435e04824))
+* **php-oss-purity-check:** refuse an allowed-namespaces entry that starts with a wildcard ([853e106](https://github.com/middag-io/actions/commit/853e10646ce409e7bb21e3a6f1e493db4f47ab6b))
+
 ## 1.0.0 (2026-12-04)
 
 
