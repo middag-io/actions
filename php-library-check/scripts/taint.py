@@ -44,7 +44,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import secrets
+import os
 import subprocess
 import sys
 import time
@@ -306,7 +306,7 @@ def print_untrusted(text: str) -> None:
     a group). The token is random for each call, so the text cannot end the
     pause itself.
     """
-    token = secrets.token_hex(16)
+    token = os.urandom(16).hex()
     print(f"::stop-commands::{token}", flush=True)
     print(text, flush=True)
     print(f"::{token}::", flush=True)

@@ -38,7 +38,6 @@ import io
 import json
 import os
 import re
-import secrets
 import subprocess
 import sys
 import tarfile
@@ -390,7 +389,7 @@ def print_untrusted(text: str) -> None:
     a group). The token is random for each call, so the text cannot end the
     pause itself.
     """
-    token = secrets.token_hex(16)
+    token = os.urandom(16).hex()
     print(f"::stop-commands::{token}", flush=True)
     print(text, flush=True)
     print(f"::{token}::", flush=True)
