@@ -18,7 +18,7 @@ A library that follows the family pattern calls the reusable workflow [`php-libr
 8. Runs the planned commands in `path`, in order; the first failure fails the job:
    - static checks (when `static-checks` is true): `composer validate --no-check-publish --no-check-lock` (plus `--strict` with `composer-validate-strict`), `composer dump-autoload --optimize --strict-psr`, then the Composer scripts `lint-script`, `phpstan-script`, `cs-fixer-script`, `rector-script` and `composer-scripts`, each skipped when empty;
    - tests: the Composer script `test-script`, skipped when empty.
-9. With `mutation`, runs Infection on the lines changed since `mutation-git-diff-base` and gates the covered MSI (see "Mutation testing").
+9. With `mutation`, runs Infection on the lines changed since `mutation-git-diff-base` and gates the covered MSI, and the MSI of each `mutation-paths` group (see "Mutation testing").
 10. With `taint`, runs the Psalm taint analysis and fails on a taint flow (see "Taint analysis").
 
 The tools themselves (PHPStan, PHP-CS-Fixer, Rector, PHPUnit) come from the library's own `require-dev` and configuration: the component calls the library's Composer scripts. The commands run without a shell, as argument lists, so an input cannot add a command.
