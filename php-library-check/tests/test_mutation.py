@@ -1,0 +1,343 @@
+"""Tests of scripts/mutation.py: inputs, the configuration, the gates and the run.
+
+Infection is never run here: the run tests replace the download and the
+Infection process, and read a JSON log recorded from Infection on the red
+fixture fixtures/mutation-survivor (fixtures/recorded). The real run on that
+fixture is the dry-run-php-library-check-red-mutation job of the CI.
+
+Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+
+import mutation  # noqa: E402
+
+FIXTURES = HERE / "fixtures"
+RECORDED_LOG = (FIXTURES / "recorded" / "infection-mutation-survivor.json").read_text(encoding="utf-8")
+PHAR = b"fake infection phar"
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def opener_of(data):
+    calls = []
+
+    def opener(url, timeout):
+        calls.append(url)
+        return FakeResponse(data)
+
+    opener.calls = calls
+    return opener
+
+
+def run_args(work, library, **values):
+    defaults = {
+        "mutation": "true", "min_covered_msi": "80", "paths": "", "git_diff_base": "origin/main",
+        "library_dir": str(library), "work_dir": str(work / "work"), "artifact_name": "php-library-check-mutation",
+        "summary_file": str(work / "summary.md"), "github_output": str(work / "output"),
+    }
+    defaults.update(values)
+    return argparse.Namespace(**defaults)
+
+
+def outputs(work):
+    path = work / "output"
+    if not path.exists():
+        return {}
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+class OptionsTest(unittest.TestCase):
+    def test_off_by_default(self):
+        options = mutation.parse_options("false", "80", "", "")
+        self.assertFalse(options.enabled)
+        self.assertEqual(options.min_covered_msi, 80.0)
+
+    def test_valid_inputs(self):
+        options = mutation.parse_options("true", "92.5", "src/Security/*=95\nsrc/Crypto/*.php = 100, lib/*=0", "origin/main")
+        self.assertEqual(options.paths, (("src/Security/*", 95.0), ("src/Crypto/*.php", 100.0), ("lib/*", 0.0)))
+        self.assertEqual(options.diff_base, "origin/main")
+        self.assertEqual(options.min_covered_msi, 92.5)
+
+    def test_a_commit_sha_is_a_valid_base(self):
+        self.assertEqual(mutation.parse_options("true", "80", "", "a" * 40).diff_base, "a" * 40)
+
+    def test_the_boolean_must_be_true_or_false(self):
+        with self.assertRaisesRegex(mutation.MutationError, "input mutation must be true or false"):
+            mutation.parse_options("yes", "80", "", "")
+
+    def test_the_threshold_is_a_percentage(self):
+        for value in ("", "101", "-1", "80%", "eighty", "80.123", "1e2", "080"):
+            with self.subTest(value=value), self.assertRaisesRegex(mutation.MutationError, "mutation-min-covered-msi"):
+                mutation.parse_options("true", value, "", "")
+        for value in ("0", "100", "100.00", "99.99", "5"):
+            with self.subTest(value=value):
+                mutation.parse_options("true", value, "", "")
+
+    def test_mutation_paths_items_must_be_glob_equals_msi(self):
+        for value in ("src/*", "=90", "src/*=", "src/*=101", "/abs/*=90", "../up/*=90", "src/../x=90",
+                      "-x=90", "src dir/*=90", "src/*=9=0"):
+            with self.subTest(value=value), self.assertRaisesRegex(mutation.MutationError, "mutation-paths"):
+                mutation.parse_options("true", "80", value, "")
+
+    def test_mutation_paths_refuses_a_glob_twice(self):
+        with self.assertRaisesRegex(mutation.MutationError, "twice"):
+            mutation.parse_options("true", "80", "src/*=90\nsrc/*=95", "")
+
+    def test_the_base_must_be_a_plain_revision(self):
+        for value in ("-x", "origin/..", "a..b", "main.lock", "origin/", "a b", "$(id)"):
+            with self.subTest(value=value), self.assertRaisesRegex(mutation.MutationError, "mutation-git-diff-base"):
+                mutation.parse_options("true", "80", "", value)
+
+    def test_the_other_inputs_need_mutation_true(self):
+        for args in (("false", "90", "", ""), ("false", "80", "src/*=90", ""), ("false", "80", "", "origin/main")):
+            with self.subTest(args=args), self.assertRaisesRegex(mutation.MutationError, "need mutation true"):
+                mutation.parse_options(*args)
+        mutation.parse_options("false", "80.0", "", "")
+
+
+class PlanTest(unittest.TestCase):
+    def plan(self, **values):
+        args = argparse.Namespace(**{"mutation": "true", "min_covered_msi": "80", "paths": "", "git_diff_base": "", "dry_run": "true", **values})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = mutation.command_plan(args)
+        return status, out.getvalue()
+
+    def test_off(self):
+        self.assertEqual(self.plan(mutation="false"), (0, "Mutation testing: off.\n"))
+
+    def test_without_a_base_it_reports_no_diff(self):
+        status, text = self.plan()
+        self.assertEqual(status, 0)
+        self.assertIn("Would report no diff and pass", text)
+
+    def test_with_a_base_it_names_the_tool_and_the_thresholds(self):
+        status, text = self.plan(git_diff_base="origin/main", paths="src/Security/*=95", dry_run="false")
+        self.assertEqual(status, 0)
+        self.assertIn(f"Will run Infection {mutation.INFECTION_VERSION}", text)
+        self.assertIn("origin/main", text)
+        self.assertIn("covered MSI of at least 80; src/Security/* at least 95", text)
+
+    def test_an_invalid_input_fails_main(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = mutation.main(["plan", "--mutation=true", "--min-covered-msi=200"])
+        self.assertEqual(status, 1)
+        self.assertIn("::error::input mutation-min-covered-msi", out.getvalue())
+
+
+class DownloadTest(unittest.TestCase):
+    def test_the_checksum_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "tool.phar"
+            with self.assertRaisesRegex(mutation.MutationError, "has SHA-256"):
+                mutation.download("https://example.invalid/tool.phar", target, "0" * 64, opener_of(b"other"))
+            self.assertFalse(target.exists())
+            mutation.download("https://example.invalid/tool.phar", target, hashlib.sha256(PHAR).hexdigest(), opener_of(PHAR))
+            self.assertEqual(target.read_bytes(), PHAR)
+
+    def test_the_pinned_release_is_exact(self):
+        self.assertRegex(mutation.INFECTION_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(mutation.INFECTION_SHA256, r"^[0-9a-f]{64}$")
+        self.assertIn(f"/download/{mutation.INFECTION_VERSION}/infection.phar", mutation.INFECTION_URL)
+        self.assertTrue(mutation.INFECTION_URL.startswith("https://github.com/infection/infection/releases/"))
+
+
+class ConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_the_generated_configuration_lists_the_autoload_directories(self):
+        library = self.tmp / "lib"
+        shutil.copytree(FIXTURES / "mutation-survivor", library)
+        config = mutation.write_config(library, self.tmp / "tmp")
+        self.assertEqual(config, library / mutation.GENERATED_CONFIG)
+        data = json.loads(config.read_text(encoding="utf-8"))
+        self.assertEqual(data["source"]["directories"], ["src"])
+        self.assertEqual(data["tmpDir"], str(self.tmp / "tmp"))
+
+    def test_the_configuration_of_the_library_wins(self):
+        library = self.tmp / "lib"
+        shutil.copytree(FIXTURES / "mutation-survivor", library)
+        (library / "infection.json5.dist").write_text("{}", encoding="utf-8")
+        self.assertIsNone(mutation.write_config(library, self.tmp / "tmp"))
+        self.assertFalse((library / mutation.GENERATED_CONFIG).exists())
+
+    def test_a_library_without_an_autoload_directory_fails(self):
+        library = self.tmp / "lib"
+        library.mkdir()
+        (library / "composer.json").write_text('{"autoload": {"psr-4": {"A\\\\": "missing/"}}}', encoding="utf-8")
+        with self.assertRaisesRegex(mutation.MutationError, "no autoload directory"):
+            mutation.write_config(library, self.tmp / "tmp")
+
+    def test_the_command_diffs_the_changed_lines_and_gates_the_covered_msi(self):
+        options = mutation.parse_options("true", "85.5", "", "origin/main")
+        command = mutation.infection_command(Path("/t/infection.phar"), options, Path("/l/.cfg.json5"), Path("/r/i.json"), Path("/r/s.txt"))
+        self.assertEqual(command[:3], ["php", "/t/infection.phar", "run"])
+        for item in ("--no-interaction", "--configuration=.cfg.json5", "--git-diff-lines", "--git-diff-base=origin/main",
+                     "--min-covered-msi=85.5", "--ignore-msi-with-no-mutations", "--logger-json=/r/i.json",
+                     "--logger-text=/r/s.txt"):
+            self.assertIn(item, command)
+        self.assertFalse(any(item.startswith("--configuration") for item in
+                             mutation.infection_command(Path("p"), options, None, Path("j"), Path("t"))))
+
+
+class GateTest(unittest.TestCase):
+    def mutants(self, library=Path("/lib")):
+        log = json.loads(RECORDED_LOG.replace("__LIBRARY__", str(library)))
+        return mutation.read_mutants(log, library)
+
+    def test_the_recorded_log_has_survivors_below_the_default(self):
+        mutants = self.mutants()
+        results = mutation.gates(mutation.parse_options("true", "80", "", "origin/main"), mutants)
+        self.assertEqual(results[0].score.covered, 9)
+        self.assertEqual(results[0].score.escaped, 5)
+        self.assertAlmostEqual(results[0].score.msi, 400 / 9)
+        self.assertFalse(results[0].passed)
+        self.assertTrue(all(mutant.path == "src/Discount.php" for mutant in mutants))
+
+    def test_a_path_group_has_its_own_threshold(self):
+        mutants = [
+            mutation.Mutant("killed", "src/Security/Token.php", 3, "Plus"),
+            mutation.Mutant("escaped", "src/Security/Token.php", 4, "Minus"),
+            mutation.Mutant("killed", "src/Other.php", 1, "Plus"),
+            mutation.Mutant("killed", "src/Other.php", 2, "Plus"),
+            mutation.Mutant("timeouted", "src/Other.php", 3, "Plus"),
+        ]
+        options = mutation.parse_options("true", "70", "src/Security/*=90\nsrc/None/*=100", "origin/main")
+        results = mutation.gates(options, mutants)
+        self.assertEqual([gate.name for gate in results], ["all changed lines", "src/Security/*", "src/None/*"])
+        self.assertTrue(results[0].passed)
+        self.assertFalse(results[1].passed)
+        self.assertEqual(results[1].score.msi, 50.0)
+        self.assertTrue(results[2].passed)
+        self.assertIsNone(results[2].score.msi)
+
+    def test_star_matches_subdirectories(self):
+        self.assertTrue(mutation.matches("src/*", "src/A/B.php"))
+        self.assertFalse(mutation.matches("src/*.php", "lib/A.php"))
+
+    def test_the_threshold_is_inclusive(self):
+        gate = mutation.Gate("x", 50.0, mutation.Score(detected=1, escaped=1))
+        self.assertTrue(gate.passed)
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.library = self.tmp / "lib"
+        shutil.copytree(FIXTURES / "mutation-survivor", self.library)
+        self.commands = []
+        self.opener = opener_of(PHAR)
+        patcher = mock.patch.object(mutation, "INFECTION_SHA256", hashlib.sha256(PHAR).hexdigest())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def runner(self, log=RECORDED_LOG, status=None):
+        def run(command, cwd):
+            self.commands.append((command, cwd))
+            self.assertTrue((Path(cwd) / mutation.GENERATED_CONFIG).is_file())
+            if log is not None:
+                target = next(item.split("=", 1)[1] for item in command if item.startswith("--logger-json="))
+                Path(target).write_text(log.replace("__LIBRARY__", str(self.library)), encoding="utf-8")
+            if status is not None:
+                return status
+            return 1 if log == RECORDED_LOG else 0
+        return run
+
+    def run_check(self, runner, **values):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = mutation.command_run(run_args(self.tmp, self.library, **values), self.opener, runner)
+        return status, out.getvalue()
+
+    def test_the_red_fixture_fails_and_reports_its_survivors(self):
+        status, text = self.run_check(self.runner())
+        self.assertEqual(status, 1)
+        self.assertIn("::error::Mutation testing failed", text)
+        values = outputs(self.tmp)
+        self.assertEqual(values["mutation-result"], "fail")
+        self.assertEqual(values["mutation-covered-msi"], "44.44")
+        self.assertEqual(values["mutation-survivors"], "5")
+        self.assertEqual(values["mutation-report"], str((self.tmp / "work" / "report").resolve()))
+        summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("| `all changed lines` | 9 | 5 | 44.44 | 80 | fail |", summary)
+        self.assertIn("- `src/Discount.php:14` GreaterThanOrEqualTo", summary)
+        self.assertIn("php-library-check-mutation", summary)
+        self.assertFalse((self.library / mutation.GENERATED_CONFIG).exists())
+        self.assertEqual(self.opener.calls, [mutation.INFECTION_URL])
+        self.assertEqual(Path(self.commands[0][1]), self.library)
+
+    def test_a_low_threshold_passes_the_same_log(self):
+        status, _ = self.run_check(self.runner(status=0), min_covered_msi="40")
+        self.assertEqual(status, 0)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "pass")
+
+    def test_a_path_threshold_fails_although_the_global_one_passes(self):
+        status, _ = self.run_check(self.runner(status=0), min_covered_msi="40", paths="src/Discount.php=50")
+        self.assertEqual(status, 1)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "fail")
+
+    def test_without_a_base_it_passes_without_downloading(self):
+        status, text = self.run_check(self.runner(), git_diff_base="")
+        self.assertEqual(status, 0)
+        self.assertIn("No diff", text)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.opener.calls, [])
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "no-diff")
+
+    def test_no_mutant_on_the_changed_lines_passes(self):
+        status, _ = self.run_check(self.runner(log=None, status=0))
+        self.assertEqual(status, 0)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "pass")
+        self.assertIn("nothing to gate", (self.tmp / "summary.md").read_text(encoding="utf-8"))
+
+    def test_a_failure_of_infection_without_a_report_fails(self):
+        status, text = self.run_check(self.runner(log=None, status=1))
+        self.assertEqual(status, 1)
+        self.assertIn("wrote no report", text)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "error")
+        self.assertFalse((self.library / mutation.GENERATED_CONFIG).exists())
+
+    def test_a_failure_of_infection_above_the_threshold_is_an_error(self):
+        status, text = self.run_check(self.runner(status=2), min_covered_msi="10")
+        self.assertEqual(status, 1)
+        self.assertIn("although the covered MSI reached the threshold", text)
+
+    def test_a_checksum_mismatch_runs_nothing(self):
+        self.opener = opener_of(b"tampered")
+        status, text = self.run_check(self.runner())
+        self.assertEqual(status, 1)
+        self.assertIn("has SHA-256", text)
+        self.assertEqual(self.commands, [])
+
+    def test_off_does_nothing(self):
+        status, _ = self.run_check(self.runner(), mutation="false", git_diff_base="")
+        self.assertEqual(status, 0)
+        self.assertEqual(outputs(self.tmp), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

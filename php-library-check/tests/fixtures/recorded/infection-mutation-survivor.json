@@ -1,0 +1,126 @@
+{
+  "stats": {
+    "totalMutantsCount": 9,
+    "killedCount": 4,
+    "killedByStaticAnalysisCount": 0,
+    "notCoveredCount": 0,
+    "escapedCount": 5,
+    "errorCount": 0,
+    "syntaxErrorCount": 0,
+    "skippedCount": 0,
+    "ignoredCount": 0,
+    "timeOutCount": 0,
+    "msi": 44.44,
+    "mutationCodeCoverage": 100,
+    "coveredCodeMsi": 44.44
+  },
+  "escaped": [
+    {
+      "mutator": {
+        "mutatorName": "GreaterThanOrEqualTo",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 14
+      },
+      "diff": "@@ @@\n      */\n     public static function apply(int $total): int\n     {\n-        if ($total >= 100) {\n+        if ($total > 100) {\n             return intdiv($total * 90, 100);\n         }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "IncrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 91, 100);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "DecrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 89, 100);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "DecrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 90, 99);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "IncrementInteger",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total * 90, 101);\n         }\n\n         return $total;",
+      "processOutput": ""
+    }
+  ],
+  "timeouted": [],
+  "killed": [
+    {
+      "mutator": {
+        "mutatorName": "PublicVisibility",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 12
+      },
+      "diff": "@@ @@\n     /**\n      * Orders of 100 or more get 10 percent off.\n      */\n-    public static function apply(int $total): int\n+    protected static function apply(int $total): int\n     {\n         if ($total >= 100) {\n             return intdiv($total * 90, 100);",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "GreaterThanOrEqualToNegotiation",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 14
+      },
+      "diff": "@@ @@\n      */\n     public static function apply(int $total): int\n     {\n-        if ($total >= 100) {\n+        if ($total < 100) {\n             return intdiv($total * 90, 100);\n         }",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "Multiplication",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+            return intdiv($total / 90, 100);\n         }\n\n         return $total;",
+      "processOutput": ""
+    },
+    {
+      "mutator": {
+        "mutatorName": "ReturnRemoval",
+        "originalSourceCode": "",
+        "mutatedSourceCode": "",
+        "originalFilePath": "__LIBRARY__/src/Discount.php",
+        "originalStartLine": 15
+      },
+      "diff": "@@ @@\n     public static function apply(int $total): int\n     {\n         if ($total >= 100) {\n-            return intdiv($total * 90, 100);\n+\n         }\n\n         return $total;",
+      "processOutput": ""
+    }
+  ],
+  "killedByStaticAnalysis": [],
+  "errored": [],
+  "syntaxErrors": [],
+  "uncovered": [],
+  "ignored": []
+}

@@ -29,6 +29,12 @@ CACHE_KEY_STEP = "Build the tool cache key from the installed dependencies"
 PLAN_STEP = "Check the inputs and plan the checks"
 BC_PLAN_STEP = "Plan the backward-compatibility check"
 BC_STEP = "Check the backward compatibility of the @api symbols"
+QUALITY_PLAN_STEP = "Plan the mutation testing and the taint analysis"
+MUTATION_STEP = "Run the mutation testing on the changed lines"
+MUTATION_UPLOAD_STEP = "Upload the surviving mutants"
+TAINT_STEP = "Run the taint analysis"
+TAINT_UPLOAD_STEP = "Upload the taint analysis report"
+MUTATION_INPUTS = ("mutation", "mutation-min-covered-msi", "mutation-paths", "mutation-git-diff-base")
 SCAN_ACTION = os.path.join(os.path.dirname(COMPONENT), "php-composer-scan", "action.yml")
 STEP_RE = re.compile(r"^    - name: (.+)$")
 KEY_RE = re.compile(r"^      ([a-z-]+):\s*(.*)$")
@@ -232,6 +238,83 @@ class ActionWiringTest(unittest.TestCase):
             text = handle.read()
         self.assertRegex(text, r'  bc-check:\n(?:    .*\n)*?    default: "false"')
         self.assertRegex(text, r'  bc-mode:\n(?:    .*\n)*?    default: auto')
+
+    def test_mutation_and_taint_inputs_are_off_by_default(self):
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertTrue({*MUTATION_INPUTS, "taint"} <= set(action_inputs(ACTION)))
+        self.assertRegex(text, r'  mutation:\n(?:    .*\n)*?    default: "false"')
+        self.assertRegex(text, r'  taint:\n(?:    .*\n)*?    default: "false"')
+        self.assertRegex(text, r'  mutation-min-covered-msi:\n(?:    .*\n)*?    default: "80"')
+        self.assertRegex(text, r'  mutation-paths:\n(?:    .*\n)*?    default: ""')
+        self.assertRegex(text, r'  mutation-git-diff-base:\n(?:    .*\n)*?    default: ""')
+
+    def test_mutation_and_taint_inputs_are_validated_before_the_setup(self):
+        names = list(self.steps)
+        self.assertLess(names.index(QUALITY_PLAN_STEP), names.index(SETUP_STEP))
+        step = self.steps[QUALITY_PLAN_STEP]
+        self.assertNotIn("if", step)
+        self.assertEqual(step["env"]["DRY_RUN"], "${{ inputs.dry-run }}")
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn('scripts/mutation.py" plan', text)
+        self.assertIn('scripts/taint.py" plan', text)
+
+    def test_mutation_inputs_reach_only_the_plan_and_mutation_steps(self):
+        for name, step in self.steps.items():
+            values = " ".join([*step["env"].values(), *step["with"].values()])
+            with self.subTest(step=name):
+                for mutation_input in MUTATION_INPUTS[1:]:
+                    if name in (QUALITY_PLAN_STEP, MUTATION_STEP):
+                        self.assertIn(f"inputs.{mutation_input}", values)
+                    else:
+                        self.assertNotIn(f"inputs.{mutation_input}", values)
+
+    def test_mutation_sets_up_pcov_and_nothing_else_changes_the_coverage(self):
+        self.assertEqual(
+            self.steps[SETUP_STEP]["with"]["coverage"], "${{ inputs.mutation == 'true' && 'pcov' || 'none' }}")
+
+    def test_mutation_and_taint_run_only_when_asked_and_not_in_a_dry_run(self):
+        for name, step_id, flag, script in (
+            (MUTATION_STEP, "mutation", "mutation", "mutation.py"),
+            (TAINT_STEP, "taint", "taint", "taint.py"),
+        ):
+            with self.subTest(step=name):
+                step = self.steps[name]
+                self.assertEqual(step["id"], step_id)
+                self.assertEqual(step["if"], f"${{{{ inputs.dry-run != 'true' && inputs.{flag} == 'true' }}}}")
+                with open(ACTION, encoding="utf-8") as handle:
+                    self.assertIn(f'scripts/{script}" run', handle.read())
+
+    def test_mutation_and_taint_run_after_the_checks(self):
+        names = list(self.steps)
+        self.assertLess(names.index(RUN_STEP), names.index(MUTATION_STEP))
+        self.assertLess(names.index(MUTATION_STEP), names.index(MUTATION_UPLOAD_STEP))
+        self.assertLess(names.index(MUTATION_UPLOAD_STEP), names.index(TAINT_STEP))
+        self.assertLess(names.index(TAINT_STEP), names.index(TAINT_UPLOAD_STEP))
+
+    def test_reports_are_uploaded_by_a_pinned_action_even_after_a_failed_gate(self):
+        for name, step_id, output, artifact in (
+            (MUTATION_UPLOAD_STEP, "mutation", "mutation-report", "php-library-check-mutation"),
+            (TAINT_UPLOAD_STEP, "taint", "taint-report", "php-library-check-taint"),
+        ):
+            with self.subTest(step=name):
+                step = self.steps[name]
+                self.assertRegex(step["uses"], r"^actions/upload-artifact@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+                self.assertEqual(step["if"], f"${{{{ !cancelled() && steps.{step_id}.outputs.{output} != '' }}}}")
+                self.assertEqual(step["with"]["name"], artifact)
+                self.assertEqual(step["with"]["path"], f"${{{{ steps.{step_id}.outputs.{output} }}}}")
+                self.assertEqual(step["with"]["overwrite"], "true")
+
+    def test_mutation_and_taint_outputs_come_from_their_steps(self):
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        for step_id, output in (
+            ("mutation", "mutation-result"), ("mutation", "mutation-covered-msi"), ("mutation", "mutation-survivors"),
+            ("taint", "taint-result"), ("taint", "taint-flows"),
+        ):
+            with self.subTest(output=output):
+                self.assertIn(f"value: ${{{{ steps.{step_id}.outputs.{output} }}}}", text)
 
 
 if __name__ == "__main__":

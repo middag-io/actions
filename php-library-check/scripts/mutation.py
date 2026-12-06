@@ -1,0 +1,460 @@
+"""Mutation testing of a PHP library with Infection, scoped to a git diff.
+
+Two subcommands, both called by action.yml:
+
+  plan  validates the mutation, mutation-min-covered-msi, mutation-paths and
+        mutation-git-diff-base inputs and prints what the check would do.
+        Writes nothing and runs no tool, so a dry run can call it.
+  run   without a diff base, reports "no diff" and passes. Otherwise
+        downloads the Infection PHAR of INFECTION_VERSION, checks its SHA-256,
+        runs it with --git-diff-lines --git-diff-base=<base> and
+        --min-covered-msi=<threshold>, then gates each group of
+        mutation-paths on its own threshold. Writes the survivors (text and
+        JSON logs of Infection) to a report directory for upload, a short
+        summary to the job summary and the step outputs.
+
+The library's own Infection configuration (infection.json5, infection.json
+or their .dist variants) is used when it has one. Otherwise a temporary
+configuration is written next to composer.json (Infection runs git from the
+directory of its configuration, so it must be inside the checkout) with the
+autoload directories of composer.json as sources, and removed afterwards.
+
+mutation-paths: one "<glob>=<msi>" item per line (commas also separate
+items). The glob is matched with fnmatch against the path of the mutated
+file relative to the library directory; "*" also matches "/". The covered
+MSI of the mutants of the files that match must reach <msi>. Example:
+
+  src/Security/*=95
+  src/Crypto/*.php=100
+
+Covered MSI, as Infection computes it: detected mutants (killed, killed by
+static analysis, timed out, errored, syntax errors) over covered mutants
+(the detected ones plus the escaped ones), in percent. A group without a
+covered mutant passes.
+
+Standard library only. Run as ``python3 -I``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Callable, Mapping, Sequence
+
+# Infection runs as a PHAR from its GitHub release, pinned by version and
+# SHA-256. Update both together (the PHAR is signed by the Infection key,
+# infection.phar.asc on the same release).
+INFECTION_VERSION = "0.35.15"
+INFECTION_SHA256 = "3332e52a23bacbd8dccb1311d148d7ff588e41dd59ca1a53d0a251e22812ee18"
+INFECTION_URL = f"https://github.com/infection/infection/releases/download/{INFECTION_VERSION}/infection.phar"
+DEFAULT_MIN_COVERED_MSI = "80"
+LIBRARY_CONFIGS = ("infection.json5", "infection.json", "infection.json5.dist", "infection.json.dist")
+GENERATED_CONFIG = ".php-library-check-infection.json5"
+# A git revision that cannot be read as an option or climb out of the ref
+# namespace: a branch (origin/main), a tag or a commit SHA.
+DIFF_BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,255}")
+MSI_RE = re.compile(r"(?:100(?:\.0{1,2})?|[1-9]?[0-9](?:\.[0-9]{1,2})?)")
+# A mutation-paths glob: a relative path pattern, no option, no "..",
+# no whitespace and no "=".
+PATH_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]/-]+")
+# Keys of the Infection JSON log, by kind of mutant.
+DETECTED_KINDS = ("killed", "killedByStaticAnalysis", "timeouted", "errored", "syntaxErrors")
+ESCAPED_KIND = "escaped"
+SUMMARY_SURVIVORS = 20
+DOWNLOAD_ATTEMPTS = 3
+
+
+class MutationError(Exception):
+    """A finding that stops the check; the message names the input or the cause."""
+
+
+@dataclass(frozen=True)
+class Options:
+    enabled: bool
+    min_covered_msi: float
+    paths: tuple[tuple[str, float], ...]
+    diff_base: str
+
+
+def parse_bool(name: str, value: str) -> bool:
+    if value not in ("true", "false"):
+        raise MutationError(f"input {name} must be true or false, got {value!r}")
+    return value == "true"
+
+
+def parse_msi(name: str, value: str) -> float:
+    """A percentage from 0 to 100 with at most two decimals."""
+    if not MSI_RE.fullmatch(value):
+        raise MutationError(f"input {name} must be a number from 0 to 100 (at most two decimals), got {value!r}")
+    return float(value)
+
+
+def parse_paths(value: str) -> tuple[tuple[str, float], ...]:
+    """Parses mutation-paths: "<glob>=<msi>" items, one per line or separated by commas."""
+    items: dict[str, float] = {}
+    for raw in re.split(r"[,\n]", value):
+        item = raw.strip()
+        if not item:
+            continue
+        glob, sep, msi = item.partition("=")
+        glob, msi = glob.strip(), msi.strip()
+        if not sep or not glob or not msi:
+            raise MutationError(f"input mutation-paths: {item!r} is not <glob>=<msi>")
+        if (not PATH_GLOB_RE.fullmatch(glob) or glob.startswith(("/", "-"))
+                or ".." in PurePosixPath(glob).parts):
+            raise MutationError(f"input mutation-paths: {glob!r} is not a glob relative to path")
+        if glob in items:
+            raise MutationError(f"input mutation-paths names {glob!r} twice")
+        items[glob] = parse_msi(f"mutation-paths ({glob})", msi)
+    return tuple(items.items())
+
+
+def parse_options(enabled: str, min_covered_msi: str, paths: str, diff_base: str) -> Options:
+    """Validates the four inputs; the other three need mutation true when set."""
+    on = parse_bool("mutation", enabled)
+    threshold = parse_msi("mutation-min-covered-msi", min_covered_msi)
+    groups = parse_paths(paths)
+    if diff_base and (not DIFF_BASE_RE.fullmatch(diff_base) or ".." in diff_base or diff_base.endswith((".lock", "/"))):
+        raise MutationError(f"input mutation-git-diff-base must be a branch, tag or commit without '..', got {diff_base!r}")
+    if not on and (groups or diff_base or threshold != float(DEFAULT_MIN_COVERED_MSI)):
+        raise MutationError("inputs mutation-min-covered-msi, mutation-paths and mutation-git-diff-base need mutation true")
+    return Options(on, threshold, groups, diff_base)
+
+
+def format_msi(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def describe(options: Options) -> str:
+    text = f"covered MSI of at least {format_msi(options.min_covered_msi)}"
+    if options.paths:
+        text += "; " + ", ".join(f"{glob} at least {format_msi(msi)}" for glob, msi in options.paths)
+    return text
+
+
+def command_plan(args: argparse.Namespace) -> int:
+    options = parse_options(args.mutation, args.min_covered_msi, args.paths, args.git_diff_base)
+    if not options.enabled:
+        print("Mutation testing: off.")
+        return 0
+    verb = "Would" if args.dry_run == "true" else "Will"
+    if not options.diff_base:
+        print(f"{verb} report no diff and pass: mutation-git-diff-base is empty (not a pull request).")
+        return 0
+    print(
+        f"{verb} run Infection {INFECTION_VERSION} (PHAR, SHA-256 checked) on the lines changed since "
+        f"{options.diff_base}: {describe(options)}."
+    )
+    return 0
+
+
+# --- run ---------------------------------------------------------------------
+
+
+def download(url: str, target: Path, expected_sha256: str, opener: Callable = urllib.request.urlopen) -> Path:
+    """Downloads url to target and checks its SHA-256; a mismatch deletes the file and fails."""
+    last_error: Exception | None = None
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with opener(url, timeout=60) as response:
+                data = response.read()
+            break
+        except OSError as error:
+            last_error = error
+            if attempt < DOWNLOAD_ATTEMPTS:
+                time.sleep(2 * attempt)
+    else:
+        raise MutationError(f"downloading {url} failed: {last_error}")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected_sha256:
+        raise MutationError(f"{url} has SHA-256 {digest}, expected {expected_sha256}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return target
+
+
+def autoload_directories(library_dir: Path) -> list[str]:
+    """The existing directories of the psr-4, psr-0 and classmap autoload of composer.json."""
+    try:
+        composer = json.loads((library_dir / "composer.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise MutationError(f"composer.json of the library is not readable JSON: {error}") from None
+    autoload = composer.get("autoload") if isinstance(composer, dict) else None
+    found: list[str] = []
+    if isinstance(autoload, dict):
+        values: list[object] = []
+        for kind in ("psr-4", "psr-0"):
+            mapping = autoload.get(kind)
+            if isinstance(mapping, dict):
+                values.extend(mapping.values())
+        classmap = autoload.get("classmap")
+        if isinstance(classmap, list):
+            values.extend(classmap)
+        for value in values:
+            for item in value if isinstance(value, list) else [value]:
+                if not isinstance(item, str):
+                    continue
+                name = item.strip().rstrip("/") or "."
+                if (library_dir / name).is_dir() and name not in found:
+                    found.append(name)
+    if not found:
+        raise MutationError("composer.json has no autoload directory: add an Infection configuration to the library")
+    return found
+
+
+def write_config(library_dir: Path, tmp_dir: Path) -> Path | None:
+    """Writes the generated configuration, or returns None when the library has its own."""
+    if any((library_dir / name).is_file() for name in LIBRARY_CONFIGS):
+        return None
+    config = library_dir / GENERATED_CONFIG
+    config.write_text(
+        json.dumps({"source": {"directories": autoload_directories(library_dir)}, "tmpDir": str(tmp_dir)}, indent=2),
+        encoding="utf-8",
+    )
+    return config
+
+
+def infection_command(phar: Path, options: Options, config: Path | None, json_log: Path, text_log: Path) -> list[str]:
+    command = ["php", str(phar), "run", "--no-interaction", "--no-progress", "--threads=max"]
+    if config is not None:
+        command.append(f"--configuration={config.name}")
+    command += [
+        "--git-diff-lines", f"--git-diff-base={options.diff_base}",
+        f"--min-covered-msi={format_msi(options.min_covered_msi)}", "--ignore-msi-with-no-mutations",
+        f"--logger-json={json_log}", f"--logger-text={text_log}", "--show-mutations=max",
+    ]
+    return command
+
+
+@dataclass(frozen=True)
+class Mutant:
+    kind: str
+    path: str
+    line: int
+    mutator: str
+
+
+@dataclass(frozen=True)
+class Score:
+    detected: int
+    escaped: int
+
+    @property
+    def covered(self) -> int:
+        return self.detected + self.escaped
+
+    @property
+    def msi(self) -> float | None:
+        return None if self.covered == 0 else 100.0 * self.detected / self.covered
+
+
+def relative_path(path: str, library_dir: Path) -> str:
+    """The path of a mutated file relative to the library, or the path itself outside it."""
+    candidate = Path(path)
+    for root in (library_dir, library_dir.resolve()):
+        for value in (candidate, candidate.resolve()):
+            try:
+                return value.relative_to(root).as_posix()
+            except ValueError:
+                continue
+    return candidate.as_posix()
+
+
+def read_mutants(log: Mapping[str, object], library_dir: Path) -> list[Mutant]:
+    """The detected and escaped mutants of an Infection JSON log."""
+    mutants: list[Mutant] = []
+    for kind in (*DETECTED_KINDS, ESCAPED_KIND):
+        entries = log.get(kind) or []
+        if not isinstance(entries, list):
+            raise MutationError(f"the Infection JSON log has no list {kind!r}")
+        for entry in entries:
+            mutator = entry.get("mutator") if isinstance(entry, dict) else None
+            if not isinstance(mutator, dict):
+                raise MutationError(f"the Infection JSON log has a {kind} entry without mutator")
+            mutants.append(Mutant(
+                kind=kind,
+                path=relative_path(str(mutator.get("originalFilePath", "")), library_dir),
+                line=int(mutator.get("originalStartLine") or 0),
+                mutator=str(mutator.get("mutatorName", "")),
+            ))
+    return mutants
+
+
+def score(mutants: Sequence[Mutant]) -> Score:
+    escaped = sum(1 for mutant in mutants if mutant.kind == ESCAPED_KIND)
+    return Score(detected=len(mutants) - escaped, escaped=escaped)
+
+
+def matches(glob: str, path: str) -> bool:
+    return fnmatch.fnmatchcase(path, glob)
+
+
+@dataclass(frozen=True)
+class Gate:
+    name: str
+    threshold: float
+    score: Score
+
+    @property
+    def passed(self) -> bool:
+        msi = self.score.msi
+        return msi is None or msi + 1e-9 >= self.threshold
+
+
+def gates(options: Options, mutants: Sequence[Mutant]) -> list[Gate]:
+    """The global gate, then one gate per mutation-paths group."""
+    result = [Gate("all changed lines", options.min_covered_msi, score(mutants))]
+    for glob, threshold in options.paths:
+        result.append(Gate(glob, threshold, score([mutant for mutant in mutants if matches(glob, mutant.path)])))
+    return result
+
+
+def render_summary(base: str, results: Sequence[Gate], mutants: Sequence[Mutant], artifact: str) -> str:
+    lines = ["## Mutation testing (Infection)", "", f"Lines changed since `{base}`. Infection {INFECTION_VERSION}.", ""]
+    total = results[0].score
+    if total.covered == 0:
+        lines.append("No covered mutant on the changed lines: nothing to gate.")
+        return "\n".join(lines) + "\n"
+    lines += ["| Scope | Covered mutants | Escaped | Covered MSI | Required | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
+    for gate in results:
+        msi = "n/a" if gate.score.msi is None else format_msi(gate.score.msi)
+        verdict = "pass" if gate.passed else "fail"
+        lines.append(
+            f"| `{gate.name}` | {gate.score.covered} | {gate.score.escaped} | {msi} | {format_msi(gate.threshold)} | {verdict} |"
+        )
+    survivors = [mutant for mutant in mutants if mutant.kind == ESCAPED_KIND]
+    if survivors:
+        lines += ["", f"Surviving mutants ({len(survivors)}; the full list is in the artifact `{artifact}`):", ""]
+        for mutant in survivors[:SUMMARY_SURVIVORS]:
+            lines.append(f"- `{mutant.path}:{mutant.line}` {mutant.mutator}")
+        if len(survivors) > SUMMARY_SURVIVORS:
+            lines.append(f"- and {len(survivors) - SUMMARY_SURVIVORS} more")
+    return "\n".join(lines) + "\n"
+
+
+def write_outputs(path: str, values: Mapping[str, str]) -> None:
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        for key, value in values.items():
+            handle.write(f"{key}={value}\n")
+
+
+def append_summary(path: str, text: str) -> None:
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+
+
+def run_infection(command: Sequence[str], cwd: Path) -> int:
+    print(f"::group::{' '.join(command)}", flush=True)
+    result = subprocess.run(list(command), cwd=cwd, check=False)
+    print("::endgroup::", flush=True)
+    return result.returncode
+
+
+def evaluate(options: Options, library_dir: Path, report_dir: Path, status: int, artifact: str) -> tuple[str, str, int, str]:
+    """Reads the JSON log after Infection; returns (result, covered MSI, survivors, summary)."""
+    json_log = report_dir / "infection.json"
+    if not json_log.is_file():
+        if status != 0:
+            raise MutationError(f"Infection failed with exit code {status} and wrote no report")
+        summary = render_summary(options.diff_base, gates(options, []), [], artifact)
+        return "pass", "", 0, summary
+    try:
+        log = json.loads(json_log.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise MutationError(f"the Infection JSON log is not readable: {error}") from None
+    if not isinstance(log, dict):
+        raise MutationError("the Infection JSON log is not an object")
+    mutants = read_mutants(log, library_dir)
+    results = gates(options, mutants)
+    if status != 0 and results[0].passed:
+        raise MutationError(f"Infection failed with exit code {status} although the covered MSI reached the threshold")
+    msi = results[0].score.msi
+    survivors = results[0].score.escaped
+    summary = render_summary(options.diff_base, results, mutants, artifact)
+    return ("pass" if all(gate.passed for gate in results) else "fail"), ("" if msi is None else format_msi(msi)), survivors, summary
+
+
+def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlopen, runner: Callable = run_infection) -> int:
+    options = parse_options(args.mutation, args.min_covered_msi, args.paths, args.git_diff_base)
+    if not options.enabled:
+        return 0
+    if not options.diff_base:
+        message = "No diff: mutation-git-diff-base is empty (not a pull request). Mutation testing passes without running."
+        print(message, flush=True)
+        append_summary(args.summary_file, f"## Mutation testing (Infection)\n\n{message}\n")
+        write_outputs(args.github_output, {"mutation-result": "no-diff", "mutation-covered-msi": "", "mutation-survivors": "0"})
+        return 0
+    library_dir = Path(args.library_dir)
+    work = Path(args.work_dir).resolve()
+    report_dir = work / "report"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    config: Path | None = None
+    try:
+        phar = download(INFECTION_URL, work / "infection.phar", INFECTION_SHA256, opener)
+        config = write_config(library_dir, work / "tmp")
+        command = infection_command(phar, options, config, report_dir / "infection.json", report_dir / "survivors.txt")
+        status = runner(command, library_dir)
+        result, msi, survivors, summary = evaluate(options, library_dir, report_dir, status, args.artifact_name)
+    except MutationError as error:
+        message = f"Mutation testing could not run: {error}"
+        append_summary(args.summary_file, f"## Mutation testing (Infection)\n\n{message}\n")
+        write_outputs(args.github_output, {"mutation-result": "error", "mutation-report": str(report_dir)})
+        print(f"::error::{message}", flush=True)
+        return 1
+    finally:
+        if config is not None:
+            config.unlink(missing_ok=True)
+    append_summary(args.summary_file, summary)
+    write_outputs(args.github_output, {
+        "mutation-result": result, "mutation-covered-msi": msi, "mutation-survivors": str(survivors),
+        "mutation-report": str(report_dir),
+    })
+    print(summary, flush=True)
+    if result == "fail":
+        print(f"::error::Mutation testing failed: {describe(options)} not reached", flush=True)
+        return 1
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(description=__doc__)
+    sub = root.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("plan")
+    run = sub.add_parser("run")
+    for command in (plan, run):
+        command.add_argument("--mutation", default="false")
+        command.add_argument("--min-covered-msi", default=DEFAULT_MIN_COVERED_MSI)
+        command.add_argument("--paths", default="")
+        command.add_argument("--git-diff-base", default="")
+    plan.add_argument("--dry-run", default="false")
+    run.add_argument("--library-dir", required=True)
+    run.add_argument("--work-dir", required=True)
+    run.add_argument("--artifact-name", default="")
+    run.add_argument("--summary-file", default="")
+    run.add_argument("--github-output", default="")
+    return root
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return {"plan": command_plan, "run": command_run}[args.command](args)
+    except MutationError as error:
+        print(f"::error::{error}", flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

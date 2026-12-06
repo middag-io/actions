@@ -1,0 +1,223 @@
+"""Tests of scripts/taint.py: the input, the configuration, the SARIF report and the run.
+
+Psalm is never run here: the run tests replace the download and the Psalm
+process, and read a SARIF report recorded from Psalm on the red fixture
+fixtures/taint-flow (fixtures/recorded). The real run on that fixture is the
+dry-run-php-library-check-red-taint job of the CI.
+
+Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+
+import taint  # noqa: E402
+
+FIXTURES = HERE / "fixtures"
+RECORDED_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow.sarif").read_text(encoding="utf-8")
+PHAR = b"fake psalm phar"
+CLEAN_SARIF = json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Psalm"}}, "results": [
+    {"ruleId": "UndefinedFunction", "level": "error", "message": {"text": "Function f does not exist"},
+     "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/A.php"}, "region": {"startLine": 3}}}]},
+    {"ruleId": "TaintedHtml", "level": "note", "message": {"text": "a note is not a finding"}},
+]}]})
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def opener_of(data):
+    calls = []
+
+    def opener(url, timeout):
+        calls.append(url)
+        return FakeResponse(data)
+
+    opener.calls = calls
+    return opener
+
+
+def outputs(work):
+    path = work / "output"
+    if not path.exists():
+        return {}
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+class PlanTest(unittest.TestCase):
+    def plan(self, value, dry_run="true"):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = taint.main(["plan", f"--taint={value}", f"--dry-run={dry_run}"])
+        return status, out.getvalue()
+
+    def test_off_by_default(self):
+        self.assertEqual(self.plan("false"), (0, "Taint analysis: off.\n"))
+
+    def test_on_names_the_pinned_tool(self):
+        status, text = self.plan("true", dry_run="false")
+        self.assertEqual(status, 0)
+        self.assertIn(f"Will run Psalm {taint.PSALM_VERSION}", text)
+        self.assertIn("--taint-analysis", text)
+
+    def test_the_input_must_be_true_or_false(self):
+        status, text = self.plan("yes")
+        self.assertEqual(status, 1)
+        self.assertIn("::error::input taint must be true or false", text)
+
+
+class PinTest(unittest.TestCase):
+    def test_the_pinned_release_is_exact(self):
+        self.assertRegex(taint.PSALM_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(taint.PSALM_SHA256, r"^[0-9a-f]{64}$")
+        self.assertEqual(taint.PSALM_URL, f"https://github.com/vimeo/psalm/releases/download/{taint.PSALM_VERSION}/psalm.phar")
+
+    def test_the_checksum_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "psalm.phar"
+            with self.assertRaisesRegex(taint.TaintError, "has SHA-256"):
+                taint.download("https://example.invalid/psalm.phar", target, "0" * 64, opener_of(b"x"))
+            self.assertFalse(target.exists())
+
+
+class ConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.library = self.tmp / "lib"
+        shutil.copytree(FIXTURES / "taint-flow", self.library)
+
+    def test_the_generated_configuration_lists_the_autoload_directories(self):
+        config = taint.write_config(self.library)
+        text = config.read_text(encoding="utf-8")
+        self.assertIn('<directory name="src"/>', text)
+        self.assertIn('<ignoreFiles><directory name="vendor"/></ignoreFiles>', text)
+
+    def test_the_configuration_of_the_library_wins(self):
+        (self.library / "psalm.xml.dist").write_text("<psalm/>", encoding="utf-8")
+        self.assertIsNone(taint.write_config(self.library))
+
+    def test_the_command_runs_the_taint_analysis_with_a_sarif_report(self):
+        command = taint.psalm_command(Path("/t/psalm.phar"), Path("/l/.cfg.xml"), Path("/r/out.sarif"))
+        self.assertEqual(command, ["php", "/t/psalm.phar", "--config=.cfg.xml", "--taint-analysis", "--no-cache",
+                                   "--no-progress", "--report=/r/out.sarif"])
+        self.assertNotIn("--config", " ".join(taint.psalm_command(Path("p"), None, Path("s"))))
+
+
+class SarifTest(unittest.TestCase):
+    def read(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "r.sarif"
+            path.write_text(text, encoding="utf-8")
+            return taint.read_sarif(path)
+
+    def test_the_recorded_report_holds_the_taint_flows(self):
+        issues = self.read(RECORDED_SARIF)
+        flows = [issue for issue in issues if issue.is_taint]
+        self.assertEqual({issue.rule for issue in flows}, {"TaintedHtml", "TaintedTextWithQuotes"})
+        self.assertTrue(all(issue.path == "src/Greeter.php" and issue.line == 16 for issue in flows))
+
+    def test_other_issues_and_notes_are_not_flows(self):
+        issues = self.read(CLEAN_SARIF)
+        self.assertEqual([issue.rule for issue in issues], ["UndefinedFunction"])
+        self.assertFalse(issues[0].is_taint)
+
+    def test_an_unreadable_report_fails(self):
+        with self.assertRaisesRegex(taint.TaintError, "not readable"):
+            self.read("{")
+        with self.assertRaisesRegex(taint.TaintError, "no runs"):
+            self.read("{}")
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.library = self.tmp / "lib"
+        shutil.copytree(FIXTURES / "taint-flow", self.library)
+        self.commands = []
+        self.opener = opener_of(PHAR)
+        patcher = mock.patch.object(taint, "PSALM_SHA256", hashlib.sha256(PHAR).hexdigest())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def runner(self, sarif=RECORDED_SARIF, status=2):
+        def run(command, cwd):
+            self.commands.append((command, cwd))
+            self.assertTrue((Path(cwd) / taint.GENERATED_CONFIG).is_file())
+            if sarif is not None:
+                target = next(item.split("=", 1)[1] for item in command if item.startswith("--report="))
+                Path(target).write_text(sarif, encoding="utf-8")
+            return status
+        return run
+
+    def run_check(self, runner, value="true"):
+        args = argparse.Namespace(
+            taint=value, library_dir=str(self.library), library_path="libs/example", work_dir=str(self.tmp / "work"),
+            artifact_name="php-library-check-taint", summary_file=str(self.tmp / "summary.md"),
+            github_output=str(self.tmp / "output"),
+        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = taint.command_run(args, self.opener, runner)
+        return status, out.getvalue()
+
+    def test_the_red_fixture_fails_with_an_annotation_per_flow(self):
+        status, text = self.run_check(self.runner())
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=libs/example/src/Greeter.php,line=16::TaintedHtml: Detected tainted HTML", text)
+        self.assertIn("::error::Taint analysis found 2 taint flow(s)", text)
+        values = outputs(self.tmp)
+        self.assertEqual(values["taint-result"], "fail")
+        self.assertEqual(values["taint-flows"], "2")
+        self.assertEqual(values["taint-report"], str((self.tmp / "work" / "report").resolve()))
+        summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("| TaintedHtml | `src/Greeter.php:16` | Detected tainted HTML |", summary)
+        self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+        self.assertEqual(self.opener.calls, [taint.PSALM_URL])
+
+    def test_other_issues_do_not_fail(self):
+        status, _ = self.run_check(self.runner(sarif=CLEAN_SARIF))
+        self.assertEqual(status, 0)
+        self.assertEqual(outputs(self.tmp)["taint-result"], "pass")
+        self.assertEqual(outputs(self.tmp)["taint-flows"], "0")
+        self.assertIn("1 other Psalm issue(s)", (self.tmp / "summary.md").read_text(encoding="utf-8"))
+
+    def test_a_crash_of_psalm_fails(self):
+        status, text = self.run_check(self.runner(status=255))
+        self.assertEqual(status, 1)
+        self.assertIn("Psalm failed with exit code 255", text)
+        self.assertEqual(outputs(self.tmp)["taint-result"], "error")
+        self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+
+    def test_no_report_fails(self):
+        status, text = self.run_check(self.runner(sarif=None, status=0))
+        self.assertEqual(status, 1)
+        self.assertIn("wrote no SARIF report", text)
+
+    def test_off_does_nothing(self):
+        status, _ = self.run_check(self.runner(), value="false")
+        self.assertEqual(status, 0)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(outputs(self.tmp), {})
+
+
+if __name__ == "__main__":
+    unittest.main()
