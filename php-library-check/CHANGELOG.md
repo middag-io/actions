@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.9.0](https://github.com/middag-io/actions/compare/php-library-check-v1.8.0...php-library-check-v1.9.0) (2026-12-06)
+
+
+### Features
+
+* **php-library-check:** per-job expectations, host namespaces and a purity red fixture in php-library-ci ([462575d](https://github.com/middag-io/actions/commit/462575d9988493c448fae69abc73664852582d3f))
+
+
+### Bug Fixes
+
+* **php-library-check:** never pass composer-auth to the purity job ([ed16f5c](https://github.com/middag-io/actions/commit/ed16f5cb9855e34157b6cfc8cb8f29e5395d30e2))
+
 ## [1.8.0](https://github.com/middag-io/actions/compare/php-library-check-v1.7.0...php-library-check-v1.8.0) (2026-12-06)
 
 
