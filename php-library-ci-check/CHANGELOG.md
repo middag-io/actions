@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/middag-io/actions/compare/php-library-ci-check-v1.0.0...php-library-ci-check-v1.1.0) (2026-12-06)
+
+
+### Features
+
+* **php-library-ci-check:** red-fixture mode that requires a check to fail on a fixture ([c58d6b9](https://github.com/middag-io/actions/commit/c58d6b9cfbad60020e6292df78e413bf3eb3faa4))
+
 ## 1.0.0 (2026-12-04)
 
 
