@@ -21,8 +21,9 @@ autoload directories of composer.json as sources, and removed afterwards.
 
 mutation-paths: one "<glob>=<msi>" item per line (commas also separate
 items). The glob is matched with fnmatch against the path of the mutated
-file relative to the library directory; "*" also matches "/". The covered
-MSI of the mutants of the files that match must reach <msi>. A glob that
+file relative to the library directory; "*" also matches "/". The MSI of
+all the mutants of the files that match, uncovered ones included, must
+reach <msi>. A glob that
 matches no *.php file under the Infection source directories (source.directories
 of the library's Infection configuration, else the autoload directories of
 composer.json; vendor and .git excluded) fails the run with the result
@@ -33,11 +34,21 @@ error, so tests/* or composer.json is refused. Example:
 
 Covered MSI, as Infection computes it: detected mutants (killed, killed by
 static analysis, timed out, errored, syntax errors) over covered mutants
-(the detected ones plus the escaped ones), in percent. A group without a
-covered mutant passes. Uncovered mutants (on lines that no test runs) are
-generated with --with-uncovered, so that a change that adds untested code
-does not look like a change with nothing to mutate: they are counted in the
-summary and the mutation-uncovered output, and are not gated.
+(the detected ones plus the escaped ones), in percent. It gates the whole
+diff against mutation-min-covered-msi; without a covered mutant that gate
+passes. MSI, as Infection computes it: detected mutants over all mutants
+(covered and uncovered), in percent. It gates each mutation-paths group, so
+that an untested new file under a stricter path fails its group; a group
+without any mutant passes. Uncovered mutants (on lines that no test runs)
+are generated with --with-uncovered, so that a change that adds untested
+code does not look like a change with nothing to mutate: they are counted in
+the summary and the mutation-uncovered output.
+
+PCOV: Infection 0.35.15 itself passes -d pcov.directory=<longest common
+base path of the source directories> to the PHP of its initial test run
+when pcov.directory is not set (PCOVDirectoryProvider), so code outside
+src/ is covered too; the check therefore adds no PHP option for it, and
+never sets pcov.directory (which would turn that off).
 
 Standard library only. Run as ``python3 -I``.
 """

@@ -165,8 +165,10 @@ inputs:
       Stricter thresholds for some paths, one <glob>=<msi> item per line (or
       separated by commas), for example src/Security/*=95. The glob matches
       the path of the mutated file relative to path with fnmatch ("*" also
-      matches "/"); the covered MSI of the mutants of the matching files must
-      reach <msi>. Empty adds none. Needs mutation true.
+      matches "/"); the MSI of all the mutants of the matching files
+      (uncovered ones count as not detected, unlike the covered MSI of
+      mutation-min-covered-msi) must reach <msi>. Empty adds none. Needs
+      mutation true.
     required: false
     default: ""
   mutation-git-diff-base:

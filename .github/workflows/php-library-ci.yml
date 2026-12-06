@@ -157,7 +157,7 @@ on:
         required: false
         default: 80
       mutation-paths:
-        description: Stricter covered MSI thresholds for some paths, one <glob>=<msi> item per line (or separated by commas), the glob relative to path, such as src/Security/*=95. Empty adds none.
+        description: Stricter MSI thresholds for some paths, one <glob>=<msi> item per line (or separated by commas), the glob relative to path, such as src/Security/*=95; the MSI of a group counts its uncovered mutants as not detected. Empty adds none.
         type: string
         required: false
         default: ""

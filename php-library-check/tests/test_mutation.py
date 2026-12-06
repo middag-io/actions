@@ -214,6 +214,15 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(any(item.startswith("--configuration") for item in
                              mutation.infection_command(Path("p"), options, None, Path("j"), Path("t"))))
 
+    def test_the_command_leaves_pcov_directory_to_infection(self):
+        # Infection 0.35.15 sets pcov.directory to the common base path of
+        # its source directories when PHP leaves it unset; any PHP option of
+        # the check for it would replace or disable that.
+        options = mutation.parse_options("true", "80", "", "origin/main")
+        command = " ".join(mutation.infection_command(Path("p"), options, None, Path("j"), Path("t")))
+        self.assertNotIn("pcov", command)
+        self.assertNotIn("--initial-tests-php-options", command)
+
 
 class GateTest(unittest.TestCase):
     def mutants(self, library=Path("/lib")):
