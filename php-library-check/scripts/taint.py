@@ -12,8 +12,10 @@ Two subcommands, both called by action.yml:
         to a report directory for upload, a summary to the job summary, an
         error annotation per flow and the step outputs.
 
-Other issues that Psalm prints in that mode (types, undefined symbols) are
-listed in the summary and do not fail the job: the type checks of a library
+A taint flow counts at any SARIF level (a Tainted* issue set to
+errorLevel="info" is a "note"); only an explicit suppression in Psalm keeps
+it out. Other issues that Psalm prints in that mode (types, undefined
+symbols), at the level error or warning, are listed in the summary and do not fail the job: the type checks of a library
 are its own static checks. A failure of Psalm itself (an exit status other
 than 0 and 2, or no readable SARIF report) fails the job.
 
@@ -167,7 +169,13 @@ class Issue:
 
 
 def read_sarif(path: Path) -> list[Issue]:
-    """The issues of a Psalm SARIF report, at the level error or warning."""
+    """The issues of a Psalm SARIF report: every taint flow, and the other issues at the level error or warning.
+
+    A taint flow is kept at any level: a library configuration that sets a
+    Tainted* issue to errorLevel="info" makes it a SARIF "note", and that must
+    not hide the flow. Only an explicit suppression (errorLevel="suppress" or
+    @psalm-suppress) keeps a flow out of the report.
+    """
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -180,7 +188,10 @@ def read_sarif(path: Path) -> list[Issue]:
     issues: list[Issue] = []
     for run in runs:
         for result in (run.get("results") or []) if isinstance(run, dict) else []:
-            if not isinstance(result, dict) or result.get("level", "warning") not in ("error", "warning"):
+            if not isinstance(result, dict):
+                continue
+            rule = str(result.get("ruleId", ""))
+            if not rule.startswith(TAINT_RULE_PREFIX) and result.get("level", "warning") not in ("error", "warning"):
                 continue
             location: Mapping[str, object] = {}
             locations = result.get("locations")
@@ -190,7 +201,7 @@ def read_sarif(path: Path) -> list[Issue]:
             region = location.get("region") if isinstance(location, dict) else {}
             message = result.get("message")
             issues.append(Issue(
-                rule=str(result.get("ruleId", "")),
+                rule=rule,
                 path=str(artifact.get("uri", "")) if isinstance(artifact, dict) else "",
                 line=int(region.get("startLine") or 0) if isinstance(region, dict) else 0,
                 message=str(message.get("text", "")) if isinstance(message, dict) else "",

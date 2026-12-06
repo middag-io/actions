@@ -27,11 +27,14 @@ import taint  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
 RECORDED_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow.sarif").read_text(encoding="utf-8")
+# Recorded the same way, with a psalm.xml that sets TaintedHtml to
+# errorLevel="info": Psalm writes that flow as a SARIF "note".
+RECORDED_INFO_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow-info-level.sarif").read_text(encoding="utf-8")
 PHAR = b"fake psalm phar"
 CLEAN_SARIF = json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Psalm"}}, "results": [
     {"ruleId": "UndefinedFunction", "level": "error", "message": {"text": "Function f does not exist"},
      "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/A.php"}, "region": {"startLine": 3}}}]},
-    {"ruleId": "TaintedHtml", "level": "note", "message": {"text": "a note is not a finding"}},
+    {"ruleId": "MissingReturnType", "level": "note", "message": {"text": "a note of another issue is not listed"}},
 ]}]})
 
 
@@ -139,6 +142,15 @@ class SarifTest(unittest.TestCase):
         self.assertEqual({issue.rule for issue in flows}, {"TaintedHtml", "TaintedTextWithQuotes"})
         self.assertTrue(all(issue.path == "src/Greeter.php" and issue.line == 16 for issue in flows))
 
+    def test_a_flow_set_to_info_level_is_still_a_flow(self):
+        issues = self.read(RECORDED_INFO_SARIF)
+        self.assertEqual(sorted(issue.rule for issue in issues if issue.is_taint), ["TaintedHtml", "TaintedTextWithQuotes"])
+        self.assertNotIn("PossiblyInvalidOperand", [issue.rule for issue in issues])
+
+    def test_a_flow_without_a_level_is_a_flow(self):
+        issues = self.read(json.dumps({"runs": [{"results": [{"ruleId": "TaintedSql", "level": "none"}, {"ruleId": "TaintedShell"}]}]}))
+        self.assertEqual([issue.rule for issue in issues], ["TaintedSql", "TaintedShell"])
+
     def test_other_issues_and_notes_are_not_flows(self):
         issues = self.read(CLEAN_SARIF)
         self.assertEqual([issue.rule for issue in issues], ["UndefinedFunction"])
@@ -197,6 +209,12 @@ class RunTest(unittest.TestCase):
         self.assertIn("| TaintedHtml | `src/Greeter.php:16` | Detected tainted HTML |", summary)
         self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
         self.assertEqual(self.opener.calls, [taint.PSALM_URL])
+
+    def test_a_flow_at_info_level_fails(self):
+        status, text = self.run_check(self.runner(sarif=RECORDED_INFO_SARIF))
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=libs/example/src/Greeter.php,line=16::TaintedHtml: Detected tainted HTML", text)
+        self.assertEqual(outputs(self.tmp)["taint-flows"], "2")
 
     def test_other_issues_do_not_fail(self):
         status, _ = self.run_check(self.runner(sarif=CLEAN_SARIF))
