@@ -19,6 +19,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -30,6 +31,14 @@ RECORDED_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow.sarif").read_text(en
 # Recorded the same way, with a psalm.xml that sets TaintedHtml to
 # errorLevel="info": Psalm writes that flow as a SARIF "note".
 RECORDED_INFO_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow-info-level.sarif").read_text(encoding="utf-8")
+# A library configuration that sets both flows of fixtures/taint-flow to
+# errorLevel="info" and reportInfo="false". Recorded with Psalm on that
+# fixture and that configuration: as is, Psalm drops both flows
+# (report-info-false, no result at all); with the copy that the check runs
+# (reportInfo="true"), both flows are SARIF notes (report-info-forced).
+REPORT_INFO_FALSE_CONFIG = (FIXTURES / "recorded" / "psalm-report-info-false.xml").read_text(encoding="utf-8")
+RECORDED_REPORT_INFO_FALSE_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow-report-info-false.sarif").read_text(encoding="utf-8")
+RECORDED_REPORT_INFO_FORCED_SARIF = (FIXTURES / "recorded" / "psalm-taint-flow-report-info-forced.sarif").read_text(encoding="utf-8")
 PHAR = b"fake psalm phar"
 CLEAN_SARIF = json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Psalm"}}, "results": [
     {"ruleId": "UndefinedFunction", "level": "error", "message": {"text": "Function f does not exist"},
@@ -117,6 +126,66 @@ class ConfigTest(unittest.TestCase):
         (self.library / "psalm.xml.dist").write_text("<psalm/>", encoding="utf-8")
         self.assertIsNone(taint.write_config(self.library))
 
+    def config_of(self, text, name="psalm.xml"):
+        (self.library / name).write_text(text, encoding="utf-8")
+        return taint.write_config(self.library)
+
+    def test_report_info_false_runs_with_a_copy_that_reports_info(self):
+        config = self.config_of(REPORT_INFO_FALSE_CONFIG)
+        self.assertEqual(config, self.library / taint.GENERATED_CONFIG)
+        root = ElementTree.parse(config).getroot()
+        self.assertEqual(root.tag, "{https://getpsalm.org/schema/config}psalm")
+        self.assertEqual(root.get("reportInfo"), "true")
+        self.assertEqual(root.get("errorLevel"), "8")
+        handlers = root.find("{https://getpsalm.org/schema/config}issueHandlers")
+        self.assertEqual([(child.tag.split("}")[1], child.get("errorLevel")) for child in handlers],
+                         [("TaintedHtml", "info"), ("TaintedTextWithQuotes", "info")])
+        text = config.read_text(encoding="utf-8")
+        self.assertIn('<psalm xmlns="https://getpsalm.org/schema/config"', text)
+        self.assertNotIn("ns0:", text)
+        self.assertEqual((self.library / "psalm.xml").read_text(encoding="utf-8"), REPORT_INFO_FALSE_CONFIG)
+
+    def test_every_value_that_psalm_reads_as_false_is_turned_on(self):
+        for value in ("false", "0", "no", " true", "TRUE", ""):
+            with self.subTest(value=value):
+                config = self.config_of(f'<psalm reportInfo="{value}"><projectFiles/></psalm>')
+                self.assertEqual(ElementTree.parse(config).getroot().get("reportInfo"), "true")
+                config.unlink()
+
+    def test_a_configuration_that_reports_info_is_used_as_is(self):
+        for text in ('<psalm reportInfo="true"/>', '<psalm reportInfo="1"/>', '<psalm errorLevel="1"/>',
+                     '<psalm xmlns="https://getpsalm.org/schema/config"/>'):
+            with self.subTest(text=text):
+                self.assertIsNone(self.config_of(text))
+                self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+
+    def test_psalm_xml_wins_over_psalm_xml_dist(self):
+        (self.library / "psalm.xml.dist").write_text('<psalm reportInfo="true"/>', encoding="utf-8")
+        config = self.config_of('<psalm reportInfo="false"/>')
+        self.assertEqual(ElementTree.parse(config).getroot().get("reportInfo"), "true")
+
+    def test_the_dist_configuration_is_checked_too(self):
+        config = self.config_of('<psalm reportInfo="false"/>', name="psalm.xml.dist")
+        self.assertEqual(ElementTree.parse(config).getroot().get("reportInfo"), "true")
+
+    def test_a_doctype_or_an_entity_is_refused(self):
+        for text in (
+            '<!DOCTYPE psalm><psalm reportInfo="false"/>',
+            '<!DOCTYPE psalm [<!ENTITY t "true">]><psalm reportInfo="&t;"/>',
+            '<!DOCTYPE psalm [<!ENTITY x SYSTEM "file:///etc/passwd">]><psalm>&x;</psalm>',
+            '<?xml version="1.0"?>\n<!DOCTYPE psalm SYSTEM "http://example.invalid/psalm.dtd"><psalm/>',
+        ):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(taint.TaintError, "psalm.xml of the library declares a DOCTYPE or an entity"):
+                    self.config_of(text)
+                self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+
+    def test_a_configuration_that_is_not_psalm_xml_is_refused(self):
+        with self.assertRaisesRegex(taint.TaintError, "not well-formed XML"):
+            self.config_of('<psalm reportInfo="false">')
+        with self.assertRaisesRegex(taint.TaintError, "not a Psalm configuration"):
+            self.config_of('<phpunit reportInfo="false"/>')
+
     def test_the_command_runs_the_taint_analysis_with_a_sarif_report(self):
         command = taint.psalm_command(Path("/t/psalm.phar"), Path("/l/.cfg.xml"), Path("/r/out.sarif"))
         self.assertEqual(command, ["php", "/t/psalm.phar", "--config=.cfg.xml", "--taint-analysis", "--ignore-baseline",
@@ -155,6 +224,17 @@ class SarifTest(unittest.TestCase):
         issues = self.read(RECORDED_INFO_SARIF)
         self.assertEqual(sorted(issue.rule for issue in issues if issue.is_taint), ["TaintedHtml", "TaintedTextWithQuotes"])
         self.assertNotIn("PossiblyInvalidOperand", [issue.rule for issue in issues])
+
+    def test_report_info_false_drops_the_flows_from_the_report(self):
+        # Why the check turns reportInfo back on: the report Psalm writes with
+        # the library's configuration as is holds no flow at all.
+        self.assertEqual(self.read(RECORDED_REPORT_INFO_FALSE_SARIF), [])
+
+    def test_the_forced_copy_reports_the_flows(self):
+        issues = self.read(RECORDED_REPORT_INFO_FORCED_SARIF)
+        self.assertEqual(sorted(issue.rule for issue in issues if issue.is_taint), ["TaintedHtml", "TaintedTextWithQuotes"])
+        levels = {result["ruleId"]: result["level"] for result in json.loads(RECORDED_REPORT_INFO_FORCED_SARIF)["runs"][0]["results"]}
+        self.assertEqual(levels["TaintedHtml"], "note")
 
     def test_a_flow_without_a_level_is_a_flow(self):
         issues = self.read(json.dumps({"runs": [{"results": [{"ruleId": "TaintedSql", "level": "none"}, {"ruleId": "TaintedShell"}]}]}))
@@ -224,6 +304,31 @@ class RunTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("::error file=libs/example/src/Greeter.php,line=16::TaintedHtml: Detected tainted HTML", text)
         self.assertEqual(outputs(self.tmp)["taint-flows"], "2")
+
+    def test_report_info_false_in_the_library_configuration_still_fails(self):
+        (self.library / "psalm.xml").write_text(REPORT_INFO_FALSE_CONFIG, encoding="utf-8")
+        seen = []
+
+        def run(command, cwd):
+            seen.append(ElementTree.parse(Path(cwd) / taint.GENERATED_CONFIG).getroot().get("reportInfo"))
+            return self.runner(sarif=RECORDED_REPORT_INFO_FORCED_SARIF)(command, cwd)
+
+        status, text = self.run_check(run)
+        self.assertEqual(status, 1)
+        self.assertEqual(seen, ["true"])
+        self.assertIn(f"--config={taint.GENERATED_CONFIG}", self.commands[0][0])
+        self.assertIn("::error::Taint analysis found 2 taint flow(s)", text)
+        self.assertEqual(outputs(self.tmp)["taint-result"], "fail")
+        self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+        self.assertEqual((self.library / "psalm.xml").read_text(encoding="utf-8"), REPORT_INFO_FALSE_CONFIG)
+
+    def test_a_library_configuration_with_a_doctype_is_an_error(self):
+        (self.library / "psalm.xml").write_text('<!DOCTYPE psalm [<!ENTITY t "true">]><psalm/>', encoding="utf-8")
+        status, text = self.run_check(self.runner())
+        self.assertEqual(status, 1)
+        self.assertEqual(self.commands, [])
+        self.assertIn("declares a DOCTYPE or an entity", text)
+        self.assertEqual(outputs(self.tmp)["taint-result"], "error")
 
     def test_other_issues_do_not_fail(self):
         status, _ = self.run_check(self.runner(sarif=CLEAN_SARIF))

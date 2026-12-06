@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!-- Library configuration that hides the taint flows of fixtures/taint-flow
+     unless the check turns reportInfo back on: both flows set to info, and
+     info issues not reported. -->
+<psalm
+    errorLevel="8"
+    reportInfo="false"
+    resolveFromConfigFile="true"
+    findUnusedCode="false"
+    findUnusedBaselineEntry="false"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns="https://getpsalm.org/schema/config"
+    xsi:schemaLocation="https://getpsalm.org/schema/config vendor/vimeo/psalm/config.xsd"
+>
+    <projectFiles>
+        <directory name="src"/>
+        <ignoreFiles><directory name="vendor"/></ignoreFiles>
+    </projectFiles>
+    <issueHandlers>
+        <TaintedHtml errorLevel="info"/>
+        <TaintedTextWithQuotes errorLevel="info"/>
+    </issueHandlers>
+</psalm>
