@@ -168,6 +168,20 @@ class ConfigTest(unittest.TestCase):
         config = self.config_of('<psalm reportInfo="false"/>', name="psalm.xml.dist")
         self.assertEqual(ElementTree.parse(config).getroot().get("reportInfo"), "true")
 
+    def test_the_configurations_are_read_in_the_order_of_psalm(self):
+        self.assertEqual(taint.LIBRARY_CONFIGS, ("psalm.xml", "psalm.xml.dist", "psalm.dist.xml"))
+        (self.library / "psalm.dist.xml").write_text('<psalm reportInfo="false"/>', encoding="utf-8")
+        self.assertIsNone(self.config_of('<psalm reportInfo="true"/>', name="psalm.xml.dist"))
+
+    def test_psalm_dist_xml_is_checked_too(self):
+        config = self.config_of('<psalm reportInfo="false"/>', name="psalm.dist.xml")
+        self.assertEqual(ElementTree.parse(config).getroot().get("reportInfo"), "true")
+        config.unlink()
+        self.assertIsNone(self.config_of('<psalm reportInfo="true"/>', name="psalm.dist.xml"))
+        with self.assertRaisesRegex(taint.TaintError, "psalm.dist.xml of the library declares a DOCTYPE or an entity"):
+            self.config_of('<!DOCTYPE psalm [<!ENTITY t "true">]><psalm reportInfo="&t;"/>', name="psalm.dist.xml")
+        self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+
     def test_a_doctype_or_an_entity_is_refused(self):
         for text in (
             '<!DOCTYPE psalm><psalm reportInfo="false"/>',

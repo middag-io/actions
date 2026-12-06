@@ -26,7 +26,8 @@ static checks. A failure of Psalm itself (an exit status other than 0 and 2,
 no readable SARIF report, a report with an empty runs array, or the exit
 status 2 with no issue in the report) fails the job.
 
-The library's own Psalm configuration (psalm.xml or psalm.xml.dist) is used
+The library's own Psalm configuration (psalm.xml, psalm.xml.dist or
+psalm.dist.xml, the first that exists, in the order of Psalm) is used
 when it has one, without its error baseline (--ignore-baseline). It is
 parsed first (a DOCTYPE or an entity declaration is refused); when its root
 sets reportInfo to anything but true, Psalm runs with a temporary copy that
@@ -60,7 +61,8 @@ from xml.sax.saxutils import quoteattr
 PSALM_VERSION = "7.29.0"
 PSALM_SHA256 = "536b4ef04622e7438c678f4fb7931576232c07135015c04dc2571ff86d1e6cc4"
 PSALM_URL = f"https://github.com/vimeo/psalm/releases/download/{PSALM_VERSION}/psalm.phar"
-LIBRARY_CONFIGS = ("psalm.xml", "psalm.xml.dist")
+# In the order of Psalm (Config::DEFAULT_FILE_NAMES): the first that exists wins.
+LIBRARY_CONFIGS = ("psalm.xml", "psalm.xml.dist", "psalm.dist.xml")
 GENERATED_CONFIG = ".php-library-check-psalm.xml"
 PSALM_NAMESPACE = "https://getpsalm.org/schema/config"
 # Psalm reads a boolean attribute as true only when its text is exactly one of these.
