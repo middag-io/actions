@@ -66,8 +66,10 @@ DEFAULT_MIN_COVERED_MSI = "80"
 LIBRARY_CONFIGS = ("infection.json5", "infection.json", "infection.json5.dist", "infection.json.dist")
 GENERATED_CONFIG = ".php-library-check-infection.json5"
 # A git revision that cannot be read as an option or climb out of the ref
-# namespace: a branch (origin/main), a tag or a commit SHA.
-DIFF_BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,255}")
+# namespace: a branch (origin/main), a tag or a commit SHA. "@" is allowed
+# (a valid branch character, as in php-library-ci-check) but never "@{",
+# which git reads as a reflog or upstream suffix (git check-ref-format).
+DIFF_BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+@-]{0,255}")
 MSI_RE = re.compile(r"(?:100(?:\.0{1,2})?|[1-9]?[0-9](?:\.[0-9]{1,2})?)")
 # A mutation-paths glob: a relative path pattern, no option, no "..",
 # no whitespace and no "=".
@@ -130,7 +132,8 @@ def parse_options(enabled: str, min_covered_msi: str, paths: str, diff_base: str
     on = parse_bool("mutation", enabled)
     threshold = parse_msi("mutation-min-covered-msi", min_covered_msi)
     groups = parse_paths(paths)
-    if diff_base and (not DIFF_BASE_RE.fullmatch(diff_base) or ".." in diff_base or diff_base.endswith((".lock", "/"))):
+    if diff_base and (not DIFF_BASE_RE.fullmatch(diff_base) or ".." in diff_base or "@{" in diff_base
+                      or diff_base.endswith((".lock", "/"))):
         raise MutationError(f"input mutation-git-diff-base must be a branch, tag or commit without '..', got {diff_base!r}")
     if not on and (groups or diff_base or threshold != float(DEFAULT_MIN_COVERED_MSI)):
         raise MutationError("inputs mutation-min-covered-msi, mutation-paths and mutation-git-diff-base need mutation true")

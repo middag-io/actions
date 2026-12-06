@@ -109,8 +109,14 @@ class OptionsTest(unittest.TestCase):
         with self.assertRaisesRegex(mutation.MutationError, "twice"):
             mutation.parse_options("true", "80", "src/*=90\nsrc/*=95", "")
 
+    def test_an_at_sign_is_a_valid_base_character(self):
+        for value in ("origin/release@2", "origin/user@feature"):
+            with self.subTest(value=value):
+                self.assertEqual(mutation.parse_options("true", "80", "", value).diff_base, value)
+
     def test_the_base_must_be_a_plain_revision(self):
-        for value in ("-x", "origin/..", "a..b", "main.lock", "origin/", "a b", "$(id)"):
+        for value in ("-x", "origin/..", "a..b", "main.lock", "origin/", "a b", "$(id)", "@", "@{-1}",
+                      "main@{upstream}", "main@{1}", "origin/main@{2026-01-01}"):
             with self.subTest(value=value), self.assertRaisesRegex(mutation.MutationError, "mutation-git-diff-base"):
                 mutation.parse_options("true", "80", "", value)
 
