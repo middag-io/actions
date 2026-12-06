@@ -17,7 +17,7 @@ The component has no list of its own. The caller sets `allowed-packages` in `wit
 
 Not checked: the binaries that Composer scripts, `bin/` and workflows call. Telling a tool of an allowed package from a shell builtin or a system command needs a shell parser, and a heuristic is noisy on every project.
 
-Host APIs: classes of the host a library adapts (a CMS, a framework) are not Composer packages, so no allowed package declares their namespace and a `use Host\Api\Thing;` or `\Host\Api\Thing` is a hit. List those namespaces in `allowed-namespaces`; each entry is a namespace or a glob (`host_*` allows `host_privacy\Provider`) and allows itself and everything below it. Names without a namespace separator (`\HostClass`, `host_function()`) are global and are never checked, so a host with global classes needs no entry.
+Host APIs: classes of the host a library adapts (a CMS, a framework) are not Composer packages, so no allowed package declares their namespace and a `use Host\Api\Thing;` or `\Host\Api\Thing` is a hit. List those namespaces in `allowed-namespaces`; each entry is a namespace or a glob (`host_*` allows `host_privacy\Provider`) and allows itself and everything below it. An entry must start with a literal name: one that opens with a wildcard (`*`, `*\Api`) is refused, because it would allow every import and turn the check off. Names without a namespace separator (`\HostClass`, `host_function()`) are global and are never checked, so a host with global classes needs no entry.
 
 Matching rules:
 
