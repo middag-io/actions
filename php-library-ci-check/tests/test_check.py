@@ -257,3 +257,45 @@ class ScriptTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RedFixtureTest(unittest.TestCase):
+    def test_a_failure_with_violations_passes(self):
+        self.assertIn("2 violations", check.red_fixture("failure", "2", "0", "false"))
+        self.assertIn("2 violations", check.red_fixture("failure", "2", "2", "false"))
+
+    def test_a_check_that_passed_the_fixture_fails(self):
+        with self.assertRaisesRegex(check.CheckError, "did not fail"):
+            check.red_fixture("success", "0", "0", "false")
+
+    def test_a_failure_without_a_count_fails(self):
+        for violations in ("", "x"):
+            with self.assertRaisesRegex(check.CheckError, "without a violation count"):
+                check.red_fixture("failure", violations, "0", "false")
+
+    def test_zero_violations_fails(self):
+        with self.assertRaisesRegex(check.CheckError, "no violation"):
+            check.red_fixture("failure", "0", "0", "false")
+
+    def test_a_count_other_than_the_expected_one_fails(self):
+        with self.assertRaisesRegex(check.CheckError, "expected 2"):
+            check.red_fixture("failure", "3", "2", "false")
+
+    def test_a_dry_run_requires_valid_inputs(self):
+        self.assertIn("dry run", check.red_fixture("success", "", "2", "true"))
+        with self.assertRaisesRegex(check.CheckError, "refused its inputs"):
+            check.red_fixture("failure", "", "2", "true")
+
+    def test_invalid_inputs_are_refused(self):
+        with self.assertRaisesRegex(check.CheckError, "expected-violations"):
+            check.red_fixture("failure", "1", "-1", "false")
+        with self.assertRaisesRegex(check.CheckError, "step-outcome"):
+            check.red_fixture("bogus", "1", "0", "false")
+
+    def test_the_script_exits_by_the_decision(self):
+        code, stdout, _, summary = run_script("--mode=red-fixture", "--step-outcome=failure", "--violations=2", "--expected-violations=2")
+        self.assertEqual(code, 0)
+        self.assertIn("Red fixture", summary)
+        code, stdout, _, _ = run_script("--mode=red-fixture", "--step-outcome=success", "--violations=0")
+        self.assertEqual(code, 1)
+        self.assertIn("::error::", stdout)

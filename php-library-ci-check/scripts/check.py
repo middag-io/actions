@@ -1,6 +1,6 @@
 """Plans the PHP version matrix of a library CI run, detects a docs-only pull request, or gates its job results.
 
-Three modes, both pure (no network, no file write except the GitHub output and
+Four modes, all pure (no network, no file write except the GitHub output and
 summary files that the caller names):
 
 plan  Validates the JSON lists of PHP versions and prints the lists that the
@@ -18,6 +18,13 @@ changes  Decides whether a pull request changes only documentation files:
 gate  Reads one "<job>:<result>:<enabled>" line per job. A job passes when its
       result is success, or skipped while it is not enabled. A skipped job
       that is enabled, and any failure, cancellation or unknown result, fails.
+
+red-fixture  Requires that a check step, run with continue-on-error on a
+      fixture that must fail, failed with violations: step-outcome failure
+      and a violation count of at least 1 (exactly expected-violations when
+      that is not 0). A failure without a count (an input error) fails. In a
+      dry run the step only validated its inputs, so its outcome must be
+      success.
 
 Exit status: 0 on success, 1 on a finding or an invalid input.
 
@@ -189,6 +196,28 @@ def gate(raw):
     return ok, report
 
 
+def red_fixture(outcome, violations, expected, dry_run):
+    """Returns the report line; raises CheckError unless the fixture failed as required."""
+    if not re.fullmatch(r"[0-9]+", expected or ""):
+        raise CheckError(f"expected-violations must be a whole number, got {expected!r}")
+    if outcome not in ("success", "failure", "cancelled", "skipped"):
+        raise CheckError(f"step-outcome must be a step outcome, got {outcome!r}")
+    if dry_run == "true":
+        if outcome != "success":
+            raise CheckError("the check refused its inputs on the fixture")
+        return "dry run: the fixture inputs are valid"
+    if outcome != "failure":
+        raise CheckError(f"the check did not fail on the fixture (outcome {outcome}); it must fail")
+    if not re.fullmatch(r"[0-9]+", violations or ""):
+        raise CheckError("the check failed without a violation count (an input error?)")
+    count, want = int(violations), int(expected)
+    if count < 1:
+        raise CheckError("the check failed with no violation")
+    if want and count != want:
+        raise CheckError(f"the check found {count} violations on the fixture; expected {want}")
+    return f"the check failed on the fixture with {count} violations, as required"
+
+
 def append(path, text):
     if path:
         with open(path, "a", encoding="utf-8") as handle:
@@ -207,6 +236,11 @@ def run(args):
         append(args.github_output, "".join(f"{key}={value}\n" for key, value in outputs.items()))
         print(f"docs-only={outputs['docs-only']}")
         return 0
+    if args.mode == "red-fixture":
+        line = red_fixture(args.step_outcome, args.violations, args.expected_violations, args.dry_run)
+        print(line)
+        append(args.summary_file, f"### Red fixture\n\n- {line}\n")
+        return 0
     ok, report = gate(args.jobs)
     for line in report:
         print(line)
@@ -216,7 +250,7 @@ def run(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--mode", required=True, choices=("plan", "changes", "gate"))
+    parser.add_argument("--mode", required=True, choices=("plan", "changes", "gate", "red-fixture"))
     parser.add_argument("--php-versions", default="")
     parser.add_argument("--php-versions-highest", default="")
     parser.add_argument("--static-checks-php", default="")
@@ -225,6 +259,9 @@ def build_parser():
     parser.add_argument("--base-ref", default="")
     parser.add_argument("--dry-run", default="false")
     parser.add_argument("--jobs", default="")
+    parser.add_argument("--step-outcome", default="")
+    parser.add_argument("--violations", default="")
+    parser.add_argument("--expected-violations", default="0")
     parser.add_argument("--github-output", default="")
     parser.add_argument("--summary-file", default="")
     return parser

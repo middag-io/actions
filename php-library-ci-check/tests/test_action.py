@@ -10,7 +10,7 @@ from pathlib import Path
 COMPONENT = Path(__file__).resolve().parent.parent
 TEXT = (COMPONENT / "action.yml").read_text(encoding="utf-8")
 INPUTS = ["mode", "php-versions", "php-versions-highest", "static-checks-php", "docs-only-paths", "event-name",
-          "base-ref", "dry-run", "jobs"]
+          "base-ref", "dry-run", "jobs", "step-outcome", "violations", "expected-violations"]
 OUTPUTS = ["php-versions", "php-versions-highest", "lowest-php-version", "docs-only"]
 
 
