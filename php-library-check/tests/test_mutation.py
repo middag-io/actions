@@ -229,15 +229,41 @@ class GateTest(unittest.TestCase):
         self.assertFalse(results[0].passed)
         self.assertTrue(all(mutant.path == "src/Discount.php" for mutant in mutants))
 
-    def test_uncovered_mutants_are_read_but_not_scored(self):
+    def test_uncovered_mutants_are_not_part_of_the_global_covered_msi(self):
         log = json.loads(UNCOVERED_LOG.replace("__LIBRARY__", "/lib"))
         mutants = mutation.read_mutants(log, Path("/lib"))
         self.assertEqual(mutation.uncovered(mutants), 7)
         self.assertTrue(all(m.path == "src/Extra.php" for m in mutants if m.kind == mutation.UNCOVERED_KIND))
-        results = mutation.gates(mutation.parse_options("true", "80", "src/Extra.php=100", "origin/main"), mutants)
-        self.assertEqual((results[0].score.covered, results[0].score.escaped), (9, 5))
-        self.assertIsNone(results[1].score.msi)
-        self.assertTrue(results[1].passed)
+        results = mutation.gates(mutation.parse_options("true", "40", "", "origin/main"), mutants)
+        self.assertEqual((results[0].metric, results[0].score.covered, results[0].score.escaped), (mutation.COVERED_MSI, 9, 5))
+        self.assertAlmostEqual(results[0].msi, 400 / 9)
+        self.assertTrue(results[0].passed)
+
+    def test_a_path_group_counts_its_uncovered_mutants_as_not_detected(self):
+        # A new file without a test under a stricter path: no covered mutant,
+        # so its covered MSI is None, but its MSI (Infection's definition,
+        # uncovered mutants included) is 0 and the group fails.
+        log = json.loads(UNCOVERED_LOG.replace("__LIBRARY__", "/lib"))
+        mutants = mutation.read_mutants(log, Path("/lib"))
+        results = mutation.gates(mutation.parse_options("true", "40", "src/Extra.php=95\nsrc/*=40", "origin/main"), mutants)
+        extra, everything = results[1], results[2]
+        self.assertEqual(extra.metric, mutation.TOTAL_MSI)
+        self.assertIsNone(extra.score.msi)
+        self.assertEqual((extra.score.total, extra.msi), (7, 0.0))
+        self.assertFalse(extra.passed)
+        self.assertEqual(everything.score.total, 16)
+        self.assertAlmostEqual(everything.msi, 400 / 16)
+        self.assertFalse(everything.passed)
+        self.assertTrue(results[0].passed)
+
+    def test_the_total_msi_follows_infection(self):
+        # Infection: MSI = detected / (detected + escaped + not covered).
+        mutants = [mutation.Mutant(kind, "src/A.php", 1, "Plus") for kind in
+                   ("killed", "killedByStaticAnalysis", "timeouted", "errored", "syntaxErrors", "escaped", "uncovered", "uncovered")]
+        result = mutation.score(mutants)
+        self.assertEqual((result.detected, result.escaped, result.uncovered, result.total), (5, 1, 2, 8))
+        self.assertAlmostEqual(result.total_msi, 62.5)
+        self.assertAlmostEqual(result.msi, 500 / 6)
 
     def test_a_path_group_has_its_own_threshold(self):
         mutants = [
@@ -385,7 +411,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(values["mutation-uncovered"], "0")
         self.assertEqual(values["mutation-report"], str((self.tmp / "work" / "report").resolve()))
         summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
-        self.assertIn("| `all changed lines` | 9 | 5 | 44.44 | 80 | fail |", summary)
+        self.assertIn("| `all changed lines` | covered MSI | 9 | 5 | 0 | 44.44 | 80 | fail |", summary)
         self.assertIn("- `src/Discount.php:14` GreaterThanOrEqualTo", summary)
         self.assertIn("php-library-check-mutation", summary)
         self.assertFalse((self.library / mutation.GENERATED_CONFIG).exists())
@@ -398,7 +424,7 @@ class RunTest(unittest.TestCase):
         values = outputs(self.tmp)
         self.assertEqual((values["mutation-result"], values["mutation-survivors"], values["mutation-uncovered"]), ("fail", "5", "7"))
         summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
-        self.assertIn("| `all changed lines` | 9 | 5 | 44.44 | 80 | fail |", summary)
+        self.assertIn("| `all changed lines` | covered MSI | 9 | 5 | 7 | 44.44 | 80 | fail |", summary)
         self.assertIn("7 uncovered mutant(s)", summary)
 
     def test_only_uncovered_mutants_pass_and_are_reported(self):
@@ -410,7 +436,17 @@ class RunTest(unittest.TestCase):
         self.assertEqual((values["mutation-result"], values["mutation-covered-msi"], values["mutation-uncovered"]), ("pass", "", "7"))
         summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
         self.assertIn("nothing to gate", summary)
-        self.assertIn("7 uncovered mutant(s): changed lines that no test runs. They are reported, not gated.", summary)
+        self.assertIn("7 uncovered mutant(s): changed lines that no test runs. They are not part of the covered MSI", summary)
+
+    def test_only_uncovered_mutants_fail_a_path_group(self):
+        # The same log fails a mutation-paths group that matches the untested file.
+        (self.library / "src" / "Extra.php").write_text("<?php\n", encoding="utf-8")
+        status, text = self.run_check(self.runner(log=ONLY_UNCOVERED_LOG, status=1), paths="src/Extra.php=95")
+        self.assertEqual(status, 1, text)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "fail")
+        summary = (self.tmp / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("| `src/Extra.php` | MSI | 7 | 0 | 7 | 0 | 95 | fail |", summary)
+        self.assertIn("| `all changed lines` | covered MSI | 0 | 0 | 7 | n/a | 80 | pass |", summary)
 
     def test_a_failure_with_only_uncovered_mutants_and_a_zero_threshold_is_an_error(self):
         status, text = self.run_check(self.runner(log=ONLY_UNCOVERED_LOG, status=1), min_covered_msi="0")

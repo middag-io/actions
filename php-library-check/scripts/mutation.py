@@ -259,14 +259,25 @@ class Mutant:
 class Score:
     detected: int
     escaped: int
+    uncovered: int = 0
 
     @property
     def covered(self) -> int:
         return self.detected + self.escaped
 
     @property
+    def total(self) -> int:
+        return self.covered + self.uncovered
+
+    @property
     def msi(self) -> float | None:
+        """The covered MSI: detected over covered mutants; None without a covered mutant."""
         return None if self.covered == 0 else 100.0 * self.detected / self.covered
+
+    @property
+    def total_msi(self) -> float | None:
+        """The MSI as Infection defines it: detected over all mutants, uncovered included; None without a mutant."""
+        return None if self.total == 0 else 100.0 * self.detected / self.total
 
 
 def relative_path(path: str, library_dir: Path) -> str:
@@ -302,10 +313,10 @@ def read_mutants(log: Mapping[str, object], library_dir: Path) -> list[Mutant]:
 
 
 def score(mutants: Sequence[Mutant]) -> Score:
-    """The covered score: uncovered mutants are not part of it."""
+    """The counts of a set of mutants: detected, escaped and uncovered."""
     escaped = sum(1 for mutant in mutants if mutant.kind == ESCAPED_KIND)
     detected = sum(1 for mutant in mutants if mutant.kind in DETECTED_KINDS)
-    return Score(detected=detected, escaped=escaped)
+    return Score(detected=detected, escaped=escaped, uncovered=uncovered(mutants))
 
 
 def uncovered(mutants: Sequence[Mutant]) -> int:
@@ -431,23 +442,43 @@ def unmatched_globs(options: Options, library_dir: Path) -> list[str]:
     return pending
 
 
+# The metric of a gate: the covered MSI (uncovered mutants left out) for
+# the global gate, the MSI of all mutants (uncovered ones count as not
+# detected) for a mutation-paths group.
+COVERED_MSI = "covered MSI"
+TOTAL_MSI = "MSI"
+
+
 @dataclass(frozen=True)
 class Gate:
     name: str
     threshold: float
     score: Score
+    metric: str = COVERED_MSI
+
+    @property
+    def msi(self) -> float | None:
+        return self.score.total_msi if self.metric == TOTAL_MSI else self.score.msi
 
     @property
     def passed(self) -> bool:
-        msi = self.score.msi
+        msi = self.msi
         return msi is None or msi + 1e-9 >= self.threshold
 
 
 def gates(options: Options, mutants: Sequence[Mutant]) -> list[Gate]:
-    """The global gate, then one gate per mutation-paths group."""
-    result = [Gate("all changed lines", options.min_covered_msi, score(mutants))]
+    """The global gate, then one gate per mutation-paths group.
+
+    The global gate is on the covered MSI, as Infection's --min-covered-msi.
+    A group is on the MSI of all its mutants (Infection's MSI: detected over
+    every mutant, uncovered ones included), so that new code without a test
+    under a stricter path fails its group instead of passing with no covered
+    mutant.
+    """
+    result = [Gate("all changed lines", options.min_covered_msi, score(mutants), COVERED_MSI)]
     for glob, threshold in options.paths:
-        result.append(Gate(glob, threshold, score([mutant for mutant in mutants if matches(glob, mutant.path)])))
+        group = [mutant for mutant in mutants if matches(glob, mutant.path)]
+        result.append(Gate(glob, threshold, score(group), TOTAL_MSI))
     return result
 
 
@@ -455,19 +486,22 @@ def render_summary(base: str, results: Sequence[Gate], mutants: Sequence[Mutant]
     lines = ["## Mutation testing (Infection)", "", f"Lines changed since `{base}`. Infection {INFECTION_VERSION}.", ""]
     total = results[0].score
     not_covered = uncovered(mutants)
-    note = (f"{not_covered} uncovered mutant(s): changed lines that no test runs. They are reported, not gated."
-            if not_covered else "")
-    if total.covered == 0:
+    note = (f"{not_covered} uncovered mutant(s): changed lines that no test runs. They are not part of the covered MSI "
+            "of the global gate; a mutation-paths group counts them as not detected." if not_covered else "")
+    if total.covered == 0 and len(results) == 1:
         lines.append("No covered mutant on the changed lines: nothing to gate.")
         if note:
             lines += ["", note]
         return "\n".join(lines) + "\n"
-    lines += ["| Scope | Covered mutants | Escaped | Covered MSI | Required | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
+    lines += ["| Scope | Metric | Mutants | Escaped | Uncovered | Score | Required | Result |",
+              "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     for gate in results:
-        msi = "n/a" if gate.score.msi is None else format_msi(gate.score.msi)
+        msi = "n/a" if gate.msi is None else format_msi(gate.msi)
+        counted = gate.score.total if gate.metric == TOTAL_MSI else gate.score.covered
         verdict = "pass" if gate.passed else "fail"
         lines.append(
-            f"| `{gate.name}` | {gate.score.covered} | {gate.score.escaped} | {msi} | {format_msi(gate.threshold)} | {verdict} |"
+            f"| `{gate.name}` | {gate.metric} | {counted} | {gate.score.escaped} | {gate.score.uncovered} | {msi} "
+            f"| {format_msi(gate.threshold)} | {verdict} |"
         )
     survivors = [mutant for mutant in mutants if mutant.kind == ESCAPED_KIND]
     if survivors:

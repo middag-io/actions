@@ -23,7 +23,8 @@ taintAnalysis/ignoreFiles). Other issues that Psalm prints in that mode
 (types, undefined symbols), at the level error or warning, are listed in the
 summary and do not fail the job: the type checks of a library are its own
 static checks. A failure of Psalm itself (an exit status other than 0 and 2,
-or no readable SARIF report) fails the job.
+no readable SARIF report, a report with an empty runs array, or the exit
+status 2 with no issue in the report) fails the job.
 
 The library's own Psalm configuration (psalm.xml or psalm.xml.dist) is used
 when it has one, without its error baseline (--ignore-baseline). It is
@@ -259,7 +260,8 @@ def read_sarif(path: Path) -> list[Issue]:
     except (OSError, json.JSONDecodeError) as error:
         raise TaintError(f"the SARIF report of Psalm is not readable: {error}") from None
     runs = report.get("runs") if isinstance(report, dict) else None
-    if not isinstance(runs, list):
+    if not isinstance(runs, list) or not runs:
+        # An empty runs array is not a report of an analysis that ran.
         raise TaintError("the SARIF report of Psalm has no runs")
     issues: list[Issue] = []
     for run in runs:
@@ -350,6 +352,10 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
         if status not in (PSALM_EXIT_OK, PSALM_EXIT_ISSUES):
             raise TaintError(f"Psalm failed with exit code {status}")
         issues = read_sarif(sarif)
+        if status == PSALM_EXIT_ISSUES and not issues:
+            # Psalm exits 2 only when it found an issue: a report without
+            # one does not describe that run.
+            raise TaintError(f"Psalm exited with code {status} (issues found) but its SARIF report holds no issue")
     except TaintError as error:
         message = f"The taint analysis could not run: {error}"
         append_summary(args.summary_file, f"## Taint analysis (Psalm)\n\n{message}\n")

@@ -251,6 +251,10 @@ class SarifTest(unittest.TestCase):
         with self.assertRaisesRegex(taint.TaintError, "no runs"):
             self.read("{}")
 
+    def test_an_empty_runs_array_fails(self):
+        with self.assertRaisesRegex(taint.TaintError, "no runs"):
+            self.read('{"version": "2.1.0", "runs": []}')
+
 
 class RunTest(unittest.TestCase):
     def setUp(self):
@@ -343,6 +347,29 @@ class RunTest(unittest.TestCase):
         self.assertIn("Psalm failed with exit code 255", text)
         self.assertEqual(outputs(self.tmp)["taint-result"], "error")
         self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+
+    def test_an_empty_runs_array_is_an_error(self):
+        for status in (0, 2):
+            with self.subTest(status=status):
+                (self.tmp / "output").unlink(missing_ok=True)
+                status_code, text = self.run_check(self.runner(sarif='{"version": "2.1.0", "runs": []}', status=status))
+                self.assertEqual(status_code, 1)
+                self.assertIn("has no runs", text)
+                self.assertEqual(outputs(self.tmp)["taint-result"], "error")
+
+    def test_exit_code_2_without_an_issue_in_the_report_is_an_error(self):
+        empty = json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Psalm"}}, "results": []}]})
+        status, text = self.run_check(self.runner(sarif=empty, status=2))
+        self.assertEqual(status, 1)
+        self.assertIn("Psalm exited with code 2 (issues found) but its SARIF report holds no issue", text)
+        self.assertEqual(outputs(self.tmp)["taint-result"], "error")
+        self.assertFalse((self.library / taint.GENERATED_CONFIG).exists())
+
+    def test_exit_code_0_with_an_empty_report_passes(self):
+        empty = json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Psalm"}}, "results": []}]})
+        status, _ = self.run_check(self.runner(sarif=empty, status=0))
+        self.assertEqual(status, 0)
+        self.assertEqual(outputs(self.tmp)["taint-result"], "pass")
 
     def test_no_report_fails(self):
         status, text = self.run_check(self.runner(sarif=None, status=0))
