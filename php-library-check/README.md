@@ -1,6 +1,6 @@
 # php-library-check
 
-Validates a PHP library (a Composer package) in a change: a dependency audit, the static checks and the tests, for one PHP version per call, and optionally the backward compatibility of its `@api` symbols. Publishes nothing.
+Validates a PHP library (a Composer package) in a change: a dependency audit, the static checks and the tests, for one PHP version per call, and optionally the backward compatibility of its `@api` symbols, mutation testing of the changed lines (Infection) and a taint analysis (Psalm). Publishes nothing; the mutation and taint checks upload their reports as workflow artifacts.
 
 A composite action, `php-library-check/action.yml`: it checks one PHP version in a job of the caller, on a checkout the caller made. Several PHP versions are a job matrix of the caller: run the static checks in one job (`static-checks`), the audit and the tests in every job (see "Example").
 
@@ -8,7 +8,7 @@ A library that follows the family pattern calls the reusable workflow [`php-libr
 
 ## What it does
 
-1. Validates the inputs before anything else: `path` stays inside the checkout and holds a `composer.json`; each script input is a Composer script name; booleans are `true` or `false`; each `tool-cache-paths` item is a plain path inside `path`, other than `path` itself and `vendor`.
+1. Validates the inputs before anything else: `path` stays inside the checkout and holds a `composer.json`; each script input is a Composer script name; booleans are `true` or `false`; each `tool-cache-paths` item is a plain path inside `path`, other than `path` itself and `vendor`; `mutation-min-covered-msi` and each `mutation-paths` threshold are numbers from 0 to 100, each `mutation-paths` item is `<glob>=<msi>`, and `mutation-git-diff-base` is a plain git revision.
 2. Plans the Composer commands and prints them. A dry run stops here, after the dry runs of the two actions below.
 3. Sets up PHP and Composer and runs `composer install` in `path` through [`php-composer-setup`](../php-composer-setup/README.md), which restores the Composer download cache first. That cache is keyed by `composer.lock`, or without one by the SHA-256 of `composer.json` and the ISO week, so it renews when the requirements change and at least once a week. Without a `composer.lock`, Composer resolves the dependencies for the PHP version of the job, or for the `config.platform.php` of `composer.json` when it sets one. With `unset-platform-php: true`, that entry is removed first; with `dependency-versions: highest`, `composer update` runs in place of `composer install` (see "Highest dependency versions"); with `dependency-versions: lowest`, `composer update --prefer-lowest --prefer-stable` runs (see "Lowest dependency versions").
 4. Audits the installed dependencies through [`php-composer-scan`](../php-composer-scan/README.md): an advisory whose severity is in `audit-blocking-severities` fails the job; lower severities and abandoned packages are warnings. There is no input to turn the audit off; an advisory that a project does not remediate goes to `config.audit.ignore` of its `composer.json`, with the reason.
@@ -18,12 +18,14 @@ A library that follows the family pattern calls the reusable workflow [`php-libr
 8. Runs the planned commands in `path`, in order; the first failure fails the job:
    - static checks (when `static-checks` is true): `composer validate --no-check-publish --no-check-lock` (plus `--strict` with `composer-validate-strict`), `composer dump-autoload --optimize --strict-psr`, then the Composer scripts `lint-script`, `phpstan-script`, `cs-fixer-script`, `rector-script` and `composer-scripts`, each skipped when empty;
    - tests: the Composer script `test-script`, skipped when empty.
+9. With `mutation`, runs Infection on the lines changed since `mutation-git-diff-base` and gates the covered MSI (see "Mutation testing").
+10. With `taint`, runs the Psalm taint analysis and fails on a taint flow (see "Taint analysis").
 
 The tools themselves (PHPStan, PHP-CS-Fixer, Rector, PHPUnit) come from the library's own `require-dev` and configuration: the component calls the library's Composer scripts. The commands run without a shell, as argument lists, so an input cannot add a command.
 
 ## What it deletes
 
-Nothing. The component publishes nothing and commits nothing. `composer install` writes `vendor/` in the checkout of the job, which ends with the job. With `unset-platform-php: true` it rewrites `composer.json` there without `config.platform.php`, and `composer update` (`dependency-versions: highest` or `lowest`) writes `composer.lock` there; both changes end with the job. With `tool-cache-paths`, the cache step replaces those paths in the checkout with the restored entry, and saves a new cache entry in the calling repository at the end of a successful job. With `composer-auth`, `php-composer-setup` writes the global Composer `auth.json` of the runner, outside the checkout.
+Nothing. The component publishes nothing and commits nothing. `composer install` writes `vendor/` in the checkout of the job, which ends with the job. With `unset-platform-php: true` it rewrites `composer.json` there without `config.platform.php`, and `composer update` (`dependency-versions: highest` or `lowest`) writes `composer.lock` there; both changes end with the job. With `tool-cache-paths`, the cache step replaces those paths in the checkout with the restored entry, and saves a new cache entry in the calling repository at the end of a successful job. With `composer-auth`, `php-composer-setup` writes the global Composer `auth.json` of the runner, outside the checkout. With `mutation` or `taint`, when the library has no Infection (or Psalm) configuration, a temporary one (`.php-library-check-infection.json5`, `.php-library-check-psalm.xml`) is written next to `composer.json` and removed after the run; the PHARs and the reports live under `RUNNER_TEMP`, and the reports are uploaded as the workflow artifacts `php-library-check-mutation` and `php-library-check-taint` of the run (an artifact of the same name in the same run is replaced).
 
 ## Inputs
 
@@ -52,6 +54,11 @@ Nothing. The component publishes nothing and commits nothing. `composer install`
 | `bc-check` | `false` | Compare the library with a baseline tag and report the breaking changes of `@api` symbols (see "Backward-compatibility check"). The checkout needs the git tags. |
 | `bc-baseline` | empty | Tag (or ref) to compare with. Empty reads the highest tag of the library by semantic version precedence from the git tags. Needs `bc-check: true`. |
 | `bc-mode` | `auto` | `auto`, `report` or `block`. `auto` reports while the baseline tag is a pre-release and blocks while it is a stable release. Needs `bc-check: true` when not `auto`. |
+| `mutation` | `false` | Run Infection on the lines changed since `mutation-git-diff-base`, with PCOV as the coverage driver (see "Mutation testing"). |
+| `mutation-min-covered-msi` | `80` | Minimum covered MSI, in percent (0 to 100, at most two decimals), of the mutants of the changed lines. Needs `mutation: true` when not `80`. |
+| `mutation-paths` | empty | Stricter thresholds for some paths: one `<glob>=<msi>` item per line, or separated by commas (see "Mutation testing"). Needs `mutation: true`. |
+| `mutation-git-diff-base` | empty | Git revision that Infection diffs against, such as `origin/main`; the checkout needs it (`fetch-depth: 0`). Empty: no diff, the check says so and passes. Needs `mutation: true`. |
+| `taint` | `false` | Run the Psalm taint analysis; a taint flow fails the job (see "Taint analysis"). |
 | `dry-run` | `false` | Validate and plan only. |
 
 An empty script input skips its step; a script named by an input but missing from `composer.json` fails the job.
@@ -70,6 +77,11 @@ An empty script input skips its step; a script named by an input but missing fro
 | `bc-baseline` | The baseline tag that the BC check compared with. Empty without `bc-check` and in a dry run. |
 | `bc-mode` | `report` or `block`, the mode that the BC check ran in. Empty without `bc-check` and in a dry run. |
 | `bc-breaks` | Number of `@api` breaking changes found. Empty without `bc-check` and in a dry run. |
+| `mutation-result` | `pass`, `fail`, `no-diff` or `error`, the result of the mutation check. Empty without `mutation` and in a dry run. |
+| `mutation-covered-msi` | Covered MSI of the mutants of the changed lines, in percent. Empty without a covered mutant, without `mutation` and in a dry run. |
+| `mutation-survivors` | Number of surviving (escaped) mutants. Empty without `mutation` and in a dry run. |
+| `taint-result` | `pass`, `fail` or `error`, the result of the taint analysis. Empty without `taint` and in a dry run. |
+| `taint-flows` | Number of taint flows found. Empty without `taint` and in a dry run. |
 
 ## Variables and secrets
 
@@ -237,6 +249,52 @@ jobs:
 
 Whether this job is part of a required aggregator is the caller's choice. In report mode it never fails on a break, so it can be required at any time; a caller that wants to keep it out of the aggregator until the baseline tag is a stable release leaves it out of that list.
 
+### Mutation testing
+
+`mutation: true` runs [Infection](https://infection.github.io/) on the lines that changed since `mutation-git-diff-base` (`--git-diff-lines --git-diff-base=<base>`), so a pull request mutates only its own lines: minutes, not hours. A mutant that the tests do not detect (an escaped mutant) shows a line whose behaviour no test protects.
+
+- **Tool.** Infection `0.35.15` runs from the PHAR of its GitHub release, downloaded under `RUNNER_TEMP` and checked against a SHA-256 written in `scripts/mutation.py` (the version and the checksum change together, in a release of this component). It needs PHP 8.3 or later. The step sets up PCOV as the coverage driver; the tests run with the library's own PHPUnit.
+- **Configuration.** The library's own `infection.json5`, `infection.json` or their `.dist` variants is used when present. Otherwise a temporary configuration lists the `psr-4`, `psr-0` and `classmap` directories of `composer.json` as the sources.
+- **Diff base.** The checkout needs the base revision: check out with `fetch-depth: 0`. An empty `mutation-git-diff-base` (a push, not a pull request) runs nothing: the check reports "no diff", `mutation-result` is `no-diff`, and the job passes. A diff with no mutable line passes too.
+- **Gate.** The covered MSI (detected mutants over covered mutants: killed, killed by static analysis, timed out and errored mutants count as detected) must reach `mutation-min-covered-msi` (default `80`), passed to Infection as `--min-covered-msi`. Uncovered lines are not part of the covered MSI: the coverage of the tests is the library's own check.
+- **Per-path thresholds.** `mutation-paths` sets a stricter (or looser) threshold for the mutants of some files, one `<glob>=<msi>` item per line (commas also separate items). The glob is relative to `path` and matched with `fnmatch` against the path of the mutated file, where `*` also matches `/`; `<msi>` is a number from 0 to 100. The covered MSI of the mutants of the matching files must reach that threshold, besides the global one. A glob that matches no covered mutant passes. A glob is a relative path pattern without `..`, spaces or `=`, and may appear only once.
+
+  ```yaml
+  mutation-paths: |
+    src/Security/*=95
+    src/Crypto/*.php=100
+  ```
+
+- **Report.** The job summary has one row per gate and the first surviving mutants (`file:line` and mutator); the Infection text log (with the diff of each survivor) and JSON log are uploaded as the artifact `php-library-check-mutation`, also when the gate fails. Infection also annotates the escaped mutants on GitHub.
+
+### Taint analysis
+
+`taint: true` runs [Psalm](https://psalm.dev/docs/security_analysis/) with `--taint-analysis`: untrusted input (request parameters, cookies, headers, environment) that reaches a sink (SQL, HTML output, headers, file paths, shell commands, `unserialize` and the other Psalm sinks) without escaping. PHPStan does not model these flows.
+
+- **Tool.** Psalm `7.29.0` runs from the PHAR of its GitHub release, downloaded under `RUNNER_TEMP` and checked against a SHA-256 written in `scripts/taint.py`. It needs PHP 8.3 or later and the installed dependencies of the library.
+- **Configuration.** The library's own `psalm.xml` or `psalm.xml.dist` is used when present (with its taint annotations, stubs and suppressions). Otherwise a temporary configuration lists the autoload directories of `composer.json` as project files.
+- **Gate.** Any issue whose type starts with `Tainted` (`TaintedSql`, `TaintedHtml`, `TaintedShell`, ...) fails the job, with an error annotation at its sink. Other issues that Psalm prints in that mode (types, undefined symbols) are counted in the summary and never fail the job. A failure of Psalm itself fails the job. A flow that is a false positive is suppressed in the library's own Psalm configuration or with a `@psalm-suppress` annotation, with the reason.
+- **Report.** The job summary lists the flows; the SARIF report, with the path of each flow from source to sink, is uploaded as the artifact `php-library-check-taint`.
+
+```yaml
+      - uses: actions/checkout@<sha40> # vX.Y.Z
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: <owner>/actions/php-library-check@php-library-check-v1
+        with:
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          mutation: "true"
+          mutation-git-diff-base: ${{ github.base_ref != '' && format('origin/{0}', github.base_ref) || '' }}
+          mutation-paths: |
+            src/Security/*=95
+          taint: "true"
+```
+
+The job that runs this step needs `contents: read` only: uploading a workflow artifact needs no extra permission.
+
 ### Tool caches
 
 PHPStan, Rector and PHP-CS-Fixer keep a cache of their results and skip the files that did not change. On a fresh runner that cache is empty, so each run analyses the whole library. `tool-cache-paths` keeps it between runs. It is off by default: a caller that does not pass it gets no cache step and the same job as before.
@@ -272,7 +330,7 @@ A pull request from a fork gets no secrets: a library with private dependencies 
 
 `.github/workflows/php-library-ci.yml` is the CI pipeline of one PHP library, for its pull requests and pushes. It is the one named exception to "a check is a composite action only" (see `AGENTS.md`): a family CI pipeline workflow. It is thin. It only composes composite actions of this repository, so that a library calls one workflow instead of copying the same jobs:
 
-- [`php-library-check`](README.md) for the checks, the lowest and highest dependency versions and, through its `bc-check` input, the `@api` backward-compatibility report;
+- [`php-library-check`](README.md) for the checks, the lowest and highest dependency versions and, through its `bc-check`, `mutation` and `taint` inputs, the `@api` backward-compatibility report, the mutation testing of the changed lines and the taint analysis;
 - [`php-oss-purity-check`](../php-oss-purity-check/README.md) for the allowlist of runtime packages and imported namespaces;
 - [`github-release-tag-pending-check`](../github-release-tag-pending-check/README.md) for the pending-release guard;
 - [`php-library-ci-check`](../php-library-ci-check/README.md) for the two small decisions of the workflow, the plan of the PHP version matrix and the `ci-required` gate, so that no logic is inline shell and both have unit tests.
@@ -289,11 +347,13 @@ The workflow has no folder of its own: it is versioned and released with `php-li
 | `highest` | `full-matrix: true`, not a docs-only pull request | The highest dependency versions, one job per PHP version of `php-versions-highest` (default: the versions of `checks`), with `config.platform.php` unset and `expect-majors` checked; tests only. |
 | `changes` | always | `php-library-ci-check` in `changes` mode: `docs-only` is `true` on a pull request that changes only files that match `docs-only-paths`. Reads the git history only when `docs-only-paths` is set on a pull request. |
 | `purity` | `purity: true` (default) | `php-oss-purity-check`. With `allowed-packages` empty it fails and says so; only `purity: false` skips it. |
+| `mutation` | `mutation: true`, not a docs-only pull request | Infection on the lines that the pull request changes, against `origin/<base branch>`, on `static-checks-php` (see "Mutation testing"). On a push it reports "no diff" and passes. |
+| `taint` | `taint: true`, not a docs-only pull request | The Psalm taint analysis on `static-checks-php`; a taint flow fails it (see "Taint analysis"). |
 | `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. A report, not a gate. |
 | `release-tag-pending` | `release-tag-guard: true` on a `pull_request` | Fails a pull request that changes a workflow file while a release is pending. |
 | `ci-required` | always | The aggregator (`php-library-ci-check` in `gate` mode): the required check of the caller. |
 
-`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix`, `purity: false`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest` and `highest` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
+`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity`, `mutation`, `taint` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix`, `purity: false`, no `mutation`, no `taint`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest`, `highest`, `mutation` and `taint` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
 
 ### The two-level matrix
 
@@ -323,7 +383,7 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `tool-cache-paths` | empty | Cache paths of the static check tools (see "Tool caches"). |
 | `purity` | `true` | Run the `purity` job. With `true`, `allowed-packages` must be set, otherwise the job fails with a message that says so. Set `false` to opt out on purpose. |
 | `allowed-packages` | empty | Globs of the vendors and packages the library may depend on at runtime (`php-oss-purity-check`). Required while `purity` is `true`. |
-| `docs-only-paths` | empty | Glob patterns of documentation files, separated by commas or new lines (`docs/**`, `**/*.md`). A pull request that changes only matching files skips `checks`, `lowest` and `highest`; `ci-required` still reports success. Empty: every pull request runs everything. |
+| `docs-only-paths` | empty | Glob patterns of documentation files, separated by commas or new lines (`docs/**`, `**/*.md`). A pull request that changes only matching files skips `checks`, `lowest`, `highest`, `mutation` and `taint`; `ci-required` still reports success. Empty: every pull request runs everything. |
 | `source-directories` | `src, classes` | Directories that `purity` scans. |
 | `bc-check` | `false` | Run `bc-report`. |
 | `bc-baseline` | empty | Baseline tag of `bc-report`; empty reads the highest tag by semantic version precedence. |
@@ -332,6 +392,10 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `release-manifest-file` | `.release-please-manifest.json` | Path of the release-please manifest, relative to the checkout root, for `release-tag-pending`. A library that keeps it elsewhere sets this instead of turning the guard off. |
 | `release-config-file` | `release-please-config.json` | Path of the release-please configuration, relative to the checkout root, for `release-tag-pending`. |
 | `audit-blocking-severities` | `critical` | Severities that fail the dependency audit of `checks`, `lowest` and `highest`, as in the action (`critical,high` blocks on high advisories too). `bc-report` keeps the action default: it is a report, not a gate, and `ci-required` does not need it. |
+| `mutation` | `false` | Run the `mutation` job. |
+| `mutation-min-covered-msi` | `80` | Minimum covered MSI of the mutants of the changed lines, as in the action. |
+| `mutation-paths` | empty | Per-path thresholds, `<glob>=<msi>` items, as in the action. |
+| `taint` | `false` | Run the `taint` job. |
 | `timeout-minutes` | `30` | Timeout of each check job. |
 | `dry-run` | `false` | Validate and plan every job only: no PHP set-up, no install, no check, no scan, no secret. |
 
@@ -345,15 +409,19 @@ Secret: `composer-auth` (optional), passed with one explicit line. Never `secret
 | `bc-breaks` | Number of `@api` breaks that `bc-report` found. Empty without `bc-check` and in a dry run. |
 | `bc-baseline` | The baseline tag that `bc-report` compared with. Empty without `bc-check` and in a dry run. |
 | `bc-mode` | `report` or `block`. Empty without `bc-check` and in a dry run. |
+| `mutation-result` | `pass`, `fail`, `no-diff` or `error`. Empty without `mutation` and in a dry run. |
+| `mutation-covered-msi` | Covered MSI of the changed lines. Empty without a covered mutant, without `mutation` and in a dry run. |
+| `taint-result` | `pass`, `fail` or `error`. Empty without `taint` and in a dry run. |
+| `taint-flows` | Number of taint flows. Empty without `taint` and in a dry run. |
 | `release-tag-result` | `pass`, `fail` or `skip` (a dry run). Empty when the job did not run. |
 
 ### Permissions, concurrency and checkout
 
-Every job asks for `contents: read` and nothing more. Every checkout uses `persist-credentials: false`; `bc-report`, `release-tag-pending` and (with `docs-only-paths` on a pull request) `changes` use `fetch-depth: 0`, because they read tags and the history of the base branch. The `composer-auth` secret reaches only the `with:` of the steps that install dependencies.
+Every job asks for `contents: read` and nothing more. Every checkout uses `persist-credentials: false`; `bc-report`, `mutation`, `release-tag-pending` and (with `docs-only-paths` on a pull request) `changes` use `fetch-depth: 0`, because they read tags and the history of the base branch. The `composer-auth` secret reaches only the `with:` of the steps that install dependencies.
 
 Each check job has its own `concurrency` group (workflow name, ref, PHP version), so a newer pull request run replaces an older one. That group is inside the called workflow and differs from the caller's, so it cannot cancel the caller's other jobs, and it cannot cancel a whole run when the caller has several jobs or workflows. A caller therefore also sets `concurrency` with `cancel-in-progress` on its own workflow.
 
-**Do not put `paths-ignore` (or `paths`) on the `pull_request` trigger of a workflow whose `ci-required` is a required check.** A pull request that matches the filter starts no run, so the required check is never reported and the pull request waits forever. Filter inside the workflow instead: set `docs-only-paths`, and a documentation-only pull request still starts the workflow, skips the heavy jobs (`checks`, `lowest`, `highest`), runs the cheap ones (`plan`, `changes`, `purity`, `release-tag-pending`) and reports `ci-required` as success.
+**Do not put `paths-ignore` (or `paths`) on the `pull_request` trigger of a workflow whose `ci-required` is a required check.** A pull request that matches the filter starts no run, so the required check is never reported and the pull request waits forever. Filter inside the workflow instead: set `docs-only-paths`, and a documentation-only pull request still starts the workflow, skips the heavy jobs (`checks`, `lowest`, `highest`, `mutation`, `taint`), runs the cheap ones (`plan`, `changes`, `purity`, `release-tag-pending`) and reports `ci-required` as success.
 
 ### Example
 
@@ -395,6 +463,11 @@ jobs:
         psr/*
         symfony/*
       bc-check: true
+      # Opt-in: mutation testing of the changed lines and the taint analysis.
+      mutation: true
+      mutation-paths: |
+        src/Security/*=95
+      taint: true
     secrets:
       composer-auth: ${{ secrets.PHP_LIBRARY_CHECK_COMPOSER_AUTH }}
 ```

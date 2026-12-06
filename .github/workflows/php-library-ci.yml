@@ -1,7 +1,8 @@
 # Reusable workflow of the php-library-check component: the CI pipeline of one
 # PHP library, for its pull requests and pushes. It is thin: it only composes
 # composite actions of this repository (php-library-check, with its bc-check
-# input for the backward-compatibility report, php-oss-purity-check,
+# input for the backward-compatibility report and its mutation and taint
+# inputs for the opt-in mutation and taint jobs, php-oss-purity-check,
 # github-release-tag-pending-check and php-library-ci-check, which holds the
 # plan and gate decisions as a tested script), so a library calls one workflow
 # instead of copying the jobs. Every input is validated by those actions. See
@@ -9,10 +10,11 @@
 # inputs, the two-level matrix and a caller example.
 #
 # Required check: ci-required. It needs plan, changes, checks, lowest, highest,
-# purity and release-tag-pending, and never bc-report (a report, not a gate).
-# A job that an input disables is skipped and accepted: lowest, highest and
-# purity by their inputs, and checks, lowest and highest on a docs-only pull
-# request (the changes job said so). Any other skipped, failed or cancelled
+# purity, mutation, taint and release-tag-pending, and never bc-report (a
+# report, not a gate). A job that an input disables is skipped and accepted:
+# lowest, highest, purity, mutation and taint by their inputs, and checks,
+# lowest, highest, mutation and taint on a docs-only pull request (the
+# changes job said so). Any other skipped, failed or cancelled
 # job fails ci-required. The purity job runs by default and fails when
 # allowed-packages is empty; only purity: false skips it.
 #
@@ -144,6 +146,26 @@ on:
         type: string
         required: false
         default: critical
+      mutation:
+        description: Run the mutation job, which mutates with Infection only the lines that the pull request changes (php-library-check, input mutation). Off by default.
+        type: boolean
+        required: false
+        default: false
+      mutation-min-covered-msi:
+        description: Minimum covered MSI, in percent from 0 to 100, of the mutants of the changed lines; below it the mutation job fails.
+        type: number
+        required: false
+        default: 80
+      mutation-paths:
+        description: Stricter covered MSI thresholds for some paths, one <glob>=<msi> item per line (or separated by commas), the glob relative to path, such as src/Security/*=95. Empty adds none.
+        type: string
+        required: false
+        default: ""
+      taint:
+        description: Run the taint job, the Psalm taint analysis of the library (php-library-check, input taint); a taint flow fails it. Off by default.
+        type: boolean
+        required: false
+        default: false
       timeout-minutes:
         description: Timeout of each check job, in minutes.
         type: number
@@ -171,6 +193,18 @@ on:
       bc-mode:
         description: report or block, the mode that bc-report ran in; empty without bc-check and in a dry run.
         value: ${{ jobs.bc-report.outputs.bc-mode }}
+      mutation-result:
+        description: pass, fail, no-diff or error, the result of the mutation job; empty without mutation and in a dry run.
+        value: ${{ jobs.mutation.outputs.mutation-result }}
+      mutation-covered-msi:
+        description: Covered MSI of the mutants of the changed lines; empty without a covered mutant, without mutation and in a dry run.
+        value: ${{ jobs.mutation.outputs.mutation-covered-msi }}
+      taint-result:
+        description: pass, fail or error, the result of the taint job; empty without taint and in a dry run.
+        value: ${{ jobs.taint.outputs.taint-result }}
+      taint-flows:
+        description: Number of taint flows that the taint job found; empty without taint and in a dry run.
+        value: ${{ jobs.taint.outputs.taint-flows }}
       release-tag-result:
         description: pass, fail or skip, the result of the pending-release check; empty when the job did not run.
         value: ${{ jobs.release-tag-pending.outputs.result }}
@@ -366,6 +400,82 @@ jobs:
           source-directories: ${{ inputs.source-directories }}
           dry-run: ${{ inputs.dry-run }}
 
+  # Opt-in. Mutation testing of the lines that the pull request changes,
+  # against origin/<base branch> (the full history is checked out for it).
+  # On a push there is no base: the job says "no diff" and passes. Runs on
+  # static-checks-php, with PCOV. Skipped on a docs-only pull request.
+  mutation:
+    name: mutation
+    if: ${{ inputs.mutation && needs.changes.outputs.docs-only != 'true' }}
+    needs: changes
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-mutation-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      mutation-result: ${{ steps.mutation.outputs.mutation-result }}
+      mutation-covered-msi: ${{ steps.mutation.outputs.mutation-covered-msi }}
+    steps:
+      - name: Check out the library with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the changed lines with mutants
+        id: mutation
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ inputs.static-checks-php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: "false"
+          test-script: ""
+          mutation: "true"
+          mutation-min-covered-msi: ${{ inputs.mutation-min-covered-msi }}
+          mutation-paths: ${{ inputs.mutation-paths }}
+          mutation-git-diff-base: ${{ github.base_ref != '' && format('origin/{0}', github.base_ref) || '' }}
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # Opt-in. Psalm taint analysis of the library on static-checks-php: a taint
+  # flow fails the job. Skipped on a docs-only pull request.
+  taint:
+    name: taint
+    if: ${{ inputs.taint && needs.changes.outputs.docs-only != 'true' }}
+    needs: changes
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-taint-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      taint-result: ${{ steps.taint.outputs.taint-result }}
+      taint-flows: ${{ steps.taint.outputs.taint-flows }}
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Analyse the taint flows
+        id: taint
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ inputs.static-checks-php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: "false"
+          test-script: ""
+          taint: "true"
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
   # A report, never a gate: ci-required does not need this job. The report is
   # in the run summary of this job; a caller decides whether to require it.
   bc-report:
@@ -445,6 +555,8 @@ jobs:
       - lowest
       - highest
       - purity
+      - mutation
+      - taint
       - release-tag-pending
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
@@ -462,4 +574,6 @@ jobs:
             lowest:${{ needs.lowest.result }}:${{ inputs.lowest && needs.changes.outputs.docs-only != 'true' }}
             highest:${{ needs.highest.result }}:${{ inputs.full-matrix && needs.changes.outputs.docs-only != 'true' }}
             purity:${{ needs.purity.result }}:${{ inputs.purity }}
+            mutation:${{ needs.mutation.result }}:${{ inputs.mutation && needs.changes.outputs.docs-only != 'true' }}
+            taint:${{ needs.taint.result }}:${{ inputs.taint && needs.changes.outputs.docs-only != 'true' }}
             release-tag-pending:${{ needs.release-tag-pending.result }}:${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}

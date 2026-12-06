@@ -24,7 +24,9 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "php-library-ci.yml")
 COMPOSED = {"php-library-check", "php-oss-purity-check", "github-release-tag-pending-check", "php-library-ci-check"}
 # Pure decision steps: they run in a dry run too, so they take no dry-run input.
 PURE = {"php-library-ci-check"}
-REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "release-tag-pending"}
+REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "mutation", "taint", "release-tag-pending"}
+# Opt-in jobs of php-library-check: each input is off by default.
+OPT_IN = {"mutation": "mutation", "taint": "taint"}
 
 
 def read(path):
@@ -130,7 +132,7 @@ class PhpLibraryCiTest(unittest.TestCase):
                 self.assertLessEqual(set(keys), action_inputs(component), job)
                 if component not in PURE:
                     self.assertIn("dry-run", keys, job)
-        self.assertEqual(count, 9)
+        self.assertEqual(count, 11)
 
     def test_the_inputs_of_the_workflow_reach_a_job(self):
         text = "\n".join(self.lines)
@@ -162,14 +164,14 @@ class PhpLibraryCiTest(unittest.TestCase):
     def test_every_checkout_drops_its_credentials_and_three_read_the_history(self):
         text = "\n".join(self.lines)
         self.assertEqual(text.count("uses: actions/checkout@"), text.count("persist-credentials: false"))
-        for job in ("bc-report", "release-tag-pending", "changes"):
+        for job in ("bc-report", "release-tag-pending", "changes", "mutation"):
             self.assertIn("          fetch-depth: 0", self.jobs[job], job)
-        for job in ("checks", "lowest", "highest", "purity"):
+        for job in ("checks", "lowest", "highest", "purity", "taint"):
             self.assertNotIn("          fetch-depth: 0", self.jobs[job], job)
 
     def test_the_secret_appears_only_in_the_with_of_a_step(self):
         secret_lines = [line for line in self.lines if "secrets." in line]
-        self.assertEqual(len(secret_lines), 4)
+        self.assertEqual(len(secret_lines), 6)
         for line in secret_lines:
             self.assertEqual(
                 line.strip(),
@@ -261,7 +263,7 @@ class PhpLibraryCiTest(unittest.TestCase):
         self.assertEqual(set(gate), REQUIRED_JOBS)
         self.assertEqual(gate["plan"], "true")
         self.assertEqual(gate["changes"], "true")
-        for job in ("checks", "lowest", "highest", "purity", "release-tag-pending"):
+        for job in ("checks", "lowest", "highest", "purity", "mutation", "taint", "release-tag-pending"):
             condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", "\n".join(self.jobs[job]), re.M).group(1)
             self.assertEqual(gate[job], "${{ " + condition + " }}", job)
 
@@ -269,6 +271,57 @@ class PhpLibraryCiTest(unittest.TestCase):
         text = "\n".join(self.jobs["release-tag-pending"])
         self.assertIn("manifest-file: ${{ inputs.release-manifest-file }}", text)
         self.assertIn("config-file: ${{ inputs.release-config-file }}", text)
+
+    def test_mutation_and_taint_inputs_are_off_by_default(self):
+        for name in OPT_IN:
+            block = self.input_block(name)
+            self.assertIn("type: boolean", block, name)
+            self.assertIn("default: false", block, name)
+        msi = self.input_block("mutation-min-covered-msi")
+        self.assertIn("type: number", msi)
+        self.assertIn("default: 80", msi)
+        paths = self.input_block("mutation-paths")
+        self.assertIn("type: string", paths)
+        self.assertIn('default: ""', paths)
+
+    def test_the_default_threshold_matches_the_action(self):
+        action = "\n".join(read(os.path.join(COMPONENT, "action.yml")))
+        self.assertRegex(action, r'  mutation-min-covered-msi:\n(?:    .*\n)*?    default: "80"')
+
+    def test_mutation_and_taint_jobs_run_only_when_asked_and_skip_docs_only(self):
+        for job, name in OPT_IN.items():
+            body = self.jobs[job]
+            self.assertIn(f"    if: ${{{{ inputs.{name} && needs.changes.outputs.docs-only != 'true' }}}}", body, job)
+            self.assertIn("    needs: changes", body, job)
+            self.assertIn("          php-version: ${{ inputs.static-checks-php }}", body, job)
+            self.assertIn('          static-checks: "false"', body, job)
+            self.assertIn('          test-script: ""', body, job)
+            self.assertIn(f'          {name}: "true"', body, job)
+            self.assertIn("    concurrency:", body, job)
+
+    def test_only_the_mutation_job_turns_mutation_on_and_only_the_taint_job_turns_taint_on(self):
+        for job, body in self.jobs.items():
+            for component, keys in composed_steps(body):
+                if component != "php-library-check":
+                    continue
+                self.assertEqual("mutation" in keys, job == "mutation", job)
+                self.assertEqual("taint" in keys, job == "taint", job)
+                mutation_keys = {key for key in keys if key.startswith("mutation-")}
+                self.assertEqual(bool(mutation_keys), job == "mutation", job)
+
+    def test_the_mutation_job_takes_its_inputs_and_diffs_against_the_pull_request_base(self):
+        body = "\n".join(self.jobs["mutation"])
+        self.assertIn("mutation-min-covered-msi: ${{ inputs.mutation-min-covered-msi }}", body)
+        self.assertIn("mutation-paths: ${{ inputs.mutation-paths }}", body)
+        self.assertIn(
+            "mutation-git-diff-base: ${{ github.base_ref != '' && format('origin/{0}', github.base_ref) || '' }}", body)
+
+    def test_the_workflow_exposes_the_mutation_and_taint_results(self):
+        text = "\n".join(self.lines)
+        for output, job in (("mutation-result", "mutation"), ("mutation-covered-msi", "mutation"),
+                            ("taint-result", "taint"), ("taint-flows", "taint")):
+            self.assertIn(f"value: ${{{{ jobs.{job}.outputs.{output} }}}}", text, output)
+            self.assertIn(f"      {output}: ${{{{ steps.{job}.outputs.{output} }}}}", self.jobs[job], output)
 
     def test_no_expression_in_a_run_block(self):
         in_run = False
