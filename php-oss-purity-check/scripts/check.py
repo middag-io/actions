@@ -94,6 +94,10 @@ def build_namespaces(value: str) -> tuple[str, ...]:
     for item in items:
         if not re.fullmatch(r"\\?[A-Za-z_*][A-Za-z0-9_*]*(?:\\[A-Za-z_*][A-Za-z0-9_*]*)*\\?", item):
             raise CheckError(f"input allowed-namespaces: {item!r} is not a namespace such as Host\\Api or a glob such as host_*")
+        # A first segment that opens with a wildcard ('*', '*\\Api') would allow
+        # every global namespace, which turns the import check off.
+        if item.strip("\\").startswith("*"):
+            raise CheckError(f"input allowed-namespaces: {item!r} starts with a wildcard; name the host namespace first, such as host_*")
     return tuple(item.strip("\\").lower() for item in items)
 
 

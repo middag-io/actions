@@ -210,6 +210,21 @@ class HostNamespaceTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("allowed-namespaces", log)
 
+    def test_a_leading_wildcard_is_refused(self):
+        # '*' alone would let every import through and turn the check off.
+        for value in ("*", "\\*", "**", "*\\Api", "*_privacy"):
+            with self.subTest(value=value):
+                status, log = run("host-api", "--allowed-namespaces", value)
+                self.assertEqual(status, 1)
+                self.assertIn("starts with a wildcard", log)
+                self.assertNotIn("violations in", log)
+
+    def test_the_namespaces_callers_use_still_pass(self):
+        self.assertEqual(
+            check.build_namespaces("core, core_*, message_*, Slim, tool_mfa, Host\\Api, host_*, _private*"),
+            ("core", "core_*", "message_*", "slim", "tool_mfa", "host\\api", "host_*", "_private*"),
+        )
+
     def test_the_plan_prints_the_allowed_namespaces(self):
         argv = ["plan", "--workspace", str(FIXTURES / "clean"), "--allowed-packages", ALLOWED, "--allowed-namespaces", "Host\\Api", "--dry-run", "true"]
         buffer = io.StringIO()
