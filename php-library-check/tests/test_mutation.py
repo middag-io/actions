@@ -254,6 +254,18 @@ class GateTest(unittest.TestCase):
         self.assertTrue(mutation.matches("src/*", "src/A/B.php"))
         self.assertFalse(mutation.matches("src/*.php", "lib/A.php"))
 
+    def test_a_glob_must_match_a_file_of_the_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp)
+            (library / "src" / "Security").mkdir(parents=True)
+            (library / "src" / "Security" / "Token.php").write_text("<?php\n", encoding="utf-8")
+            (library / "vendor" / "lib").mkdir(parents=True)
+            (library / "vendor" / "lib" / "A.php").write_text("<?php\n", encoding="utf-8")
+            options = mutation.parse_options(
+                "true", "80", "src/Security/*=95\nsrc/*.php=90\nsrc/security/*=90\nvendor/*=90\nlib/*=90", "origin/main")
+            self.assertEqual(mutation.unmatched_globs(options, library), ["src/security/*", "vendor/*", "lib/*"])
+            self.assertEqual(mutation.unmatched_globs(mutation.parse_options("true", "80", "", "origin/main"), library), [])
+
     def test_the_threshold_is_inclusive(self):
         gate = mutation.Gate("x", 50.0, mutation.Score(detected=1, escaped=1))
         self.assertTrue(gate.passed)
@@ -341,6 +353,14 @@ class RunTest(unittest.TestCase):
         status, _ = self.run_check(self.runner(status=0), min_covered_msi="40", paths="src/Discount.php=50")
         self.assertEqual(status, 1)
         self.assertEqual(outputs(self.tmp)["mutation-result"], "fail")
+
+    def test_a_glob_that_matches_no_file_is_an_error(self):
+        status, text = self.run_check(self.runner(), paths="src/Discount.php=50\nsrc/Typo/*=90")
+        self.assertEqual(status, 1)
+        self.assertIn("mutation-paths: no file of the library (relative to path) matches 'src/Typo/*'", text)
+        self.assertEqual(outputs(self.tmp)["mutation-result"], "error")
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.opener.calls, [])
 
     def test_without_a_base_it_passes_without_downloading(self):
         status, text = self.run_check(self.runner(), git_diff_base="")

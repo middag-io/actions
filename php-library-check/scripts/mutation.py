@@ -22,7 +22,9 @@ autoload directories of composer.json as sources, and removed afterwards.
 mutation-paths: one "<glob>=<msi>" item per line (commas also separate
 items). The glob is matched with fnmatch against the path of the mutated
 file relative to the library directory; "*" also matches "/". The covered
-MSI of the mutants of the files that match must reach <msi>. Example:
+MSI of the mutants of the files that match must reach <msi>. A glob that
+matches no file of the library (outside vendor and .git) fails the run with
+the result error. Example:
 
   src/Security/*=95
   src/Crypto/*.php=100
@@ -44,6 +46,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -308,6 +311,32 @@ def matches(glob: str, path: str) -> bool:
     return fnmatch.fnmatchcase(path, glob)
 
 
+# Directories of the library root that hold no source of its own.
+UNMATCHED_SKIP = (".git", "vendor")
+
+
+def unmatched_globs(options: Options, library_dir: Path) -> list[str]:
+    """The mutation-paths globs that match no file of the library (outside vendor and .git).
+
+    Same matching as the gate: fnmatchcase on the path relative to the
+    library directory. A glob that matches no file is a typo or a moved
+    directory, and its threshold would never apply.
+    """
+    pending = [glob for glob, _ in options.paths]
+    if not pending:
+        return []
+    for root, dirs, files in os.walk(library_dir):
+        relative = Path(root).relative_to(library_dir)
+        if relative == Path("."):
+            dirs[:] = [name for name in dirs if name not in UNMATCHED_SKIP]
+        for name in files:
+            path = (relative / name).as_posix()
+            pending = [glob for glob in pending if not matches(glob, path)]
+            if not pending:
+                return []
+    return pending
+
+
 @dataclass(frozen=True)
 class Gate:
     name: str
@@ -439,6 +468,12 @@ def command_run(args: argparse.Namespace, opener: Callable = urllib.request.urlo
     report_dir.mkdir(parents=True, exist_ok=True)
     config: Path | None = None
     try:
+        missing = unmatched_globs(options, library_dir)
+        if missing:
+            raise MutationError(
+                "input mutation-paths: no file of the library (relative to path) matches "
+                + ", ".join(repr(glob) for glob in missing)
+            )
         phar = download(INFECTION_URL, work / "infection.phar", INFECTION_SHA256, opener)
         config = write_config(library_dir, work / "tmp")
         command = infection_command(phar, options, config, report_dir / "infection.json", report_dir / "survivors.txt")
