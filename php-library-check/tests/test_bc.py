@@ -74,8 +74,14 @@ class OptionsTest(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises(bc.BcError):
                 bc.parse_options(*case)
 
+    def test_dev_dependencies_default_on_and_can_be_turned_off(self):
+        self.assertTrue(bc.parse_options("true", "", "auto").dev_dependencies)
+        self.assertFalse(bc.parse_options("true", "", "auto", "false").dev_dependencies)
+        with self.assertRaises(bc.BcError):
+            bc.parse_options("true", "", "auto", "yes")
+
     def test_baseline_and_mode_need_the_check(self):
-        for case in (("false", "v1.0.0", "auto"), ("false", "", "report")):
+        for case in (("false", "v1.0.0", "auto"), ("false", "", "report"), ("false", "", "auto", "false")):
             with self.subTest(case=case), self.assertRaises(bc.BcError):
                 bc.parse_options(*case)
 
@@ -300,7 +306,7 @@ class FilterTest(unittest.TestCase):
 
 class PlanTest(unittest.TestCase):
     def plan(self, **values):
-        args = {"bc_check": "true", "bc_baseline": "", "bc_mode": "auto", "dry_run": "true"}
+        args = {"bc_check": "true", "bc_baseline": "", "bc_mode": "auto", "bc_dev_dependencies": "true", "dry_run": "true"}
         args.update(values)
         out = io.StringIO()
         with redirect_stdout(out):
@@ -317,6 +323,10 @@ class PlanTest(unittest.TestCase):
         self.assertIn("latest published tag", text)
         self.assertIn(bc.ROAVE_CONSTRAINT, text)
 
+    def test_the_plan_says_whether_the_dev_dependencies_are_installed(self):
+        self.assertIn("with the require-dev dependencies", self.plan()[1])
+        self.assertIn("without the require-dev dependencies", self.plan(bc_dev_dependencies="false")[1])
+
     def test_explicit_baseline_derives_the_mode(self):
         self.assertIn("mode report;", self.plan(bc_baseline="v2.0.0-rc.6")[1])
         self.assertIn("mode block;", self.plan(bc_baseline="v2.0.0")[1])
@@ -324,7 +334,8 @@ class PlanTest(unittest.TestCase):
 
 def run_args(repo, work, **overrides):
     values = {
-        "bc_check": "true", "bc_baseline": "", "bc_mode": "auto", "repo": str(repo), "work_dir": str(work),
+        "bc_check": "true", "bc_baseline": "", "bc_mode": "auto", "bc_dev_dependencies": "true",
+        "repo": str(repo), "work_dir": str(work),
         "summary_file": str(Path(work) / "summary.md"), "github_output": str(Path(work) / "output.txt"),
     }
     values.update(overrides)
@@ -333,6 +344,22 @@ def run_args(repo, work, **overrides):
 
 def read_outputs(path):
     return dict(line.split("=", 1) for line in Path(path).read_text(encoding="utf-8").splitlines())
+
+
+class RoaveCommandTest(unittest.TestCase):
+    """The roave command line: require-dev is installed unless turned off."""
+
+    def command(self, dev):
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with mock.patch.object(bc.subprocess, "run", return_value=completed) as run, redirect_stdout(io.StringIO()):
+            bc.run_roave(Path("/roave"), Path("/repo"), "v1.0.0", dev)
+        return run.call_args.args[0]
+
+    def test_installs_the_dev_dependencies_by_default(self):
+        self.assertIn("--install-development-dependencies", self.command(True))
+
+    def test_leaves_them_out_when_turned_off(self):
+        self.assertNotIn("--install-development-dependencies", self.command(False))
 
 
 class RunTest(unittest.TestCase):

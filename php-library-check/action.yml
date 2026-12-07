@@ -146,6 +146,16 @@ inputs:
       job in every mode. Needs bc-check true when not auto.
     required: false
     default: auto
+  bc-dev-dependencies:
+    description: >-
+      Install the require-dev dependencies of each side for the BC check, true
+      or false. true lets roave compare a class that extends a class of a
+      development dependency (a conformance kit that extends PHPUnit's
+      TestCase); with false roave lists such a class as Skipped and does not
+      check it. Set false only when a development dependency cannot be
+      installed in the job. Needs bc-check true when false.
+    required: false
+    default: "true"
   mutation:
     description: >-
       Run mutation testing with Infection (a pinned PHAR, SHA-256 checked) on
@@ -299,12 +309,14 @@ runs:
         BC_CHECK: ${{ inputs.bc-check }}
         BC_BASELINE: ${{ inputs.bc-baseline }}
         BC_MODE: ${{ inputs.bc-mode }}
+        BC_DEV_DEPENDENCIES: ${{ inputs.bc-dev-dependencies }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/bc.py" plan \
           --bc-check="$BC_CHECK" \
           --bc-baseline="$BC_BASELINE" \
           --bc-mode="$BC_MODE" \
+          --bc-dev-dependencies="$BC_DEV_DEPENDENCIES" \
           --dry-run="$DRY_RUN"
 
     # Validates the mutation and taint inputs; a dry run prints what each
@@ -400,12 +412,14 @@ runs:
         BC_CHECK: ${{ inputs.bc-check }}
         BC_BASELINE: ${{ inputs.bc-baseline }}
         BC_MODE: ${{ inputs.bc-mode }}
+        BC_DEV_DEPENDENCIES: ${{ inputs.bc-dev-dependencies }}
         LIBRARY_PATH: ${{ inputs.path }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/bc.py" run \
           --bc-check="$BC_CHECK" \
           --bc-baseline="$BC_BASELINE" \
           --bc-mode="$BC_MODE" \
+          --bc-dev-dependencies="$BC_DEV_DEPENDENCIES" \
           --repo="$GITHUB_WORKSPACE/$LIBRARY_PATH" \
           --work-dir="$RUNNER_TEMP/php-library-check-bc" \
           --summary-file="$GITHUB_STEP_SUMMARY" \
