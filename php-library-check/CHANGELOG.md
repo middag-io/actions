@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.12.0](https://github.com/middag-io/actions/compare/php-library-check-v1.11.0...php-library-check-v1.12.0) (2026-12-07)
+
+
+### Features
+
+* **php-library-check:** bc-extra-classmap input that lets the BC check locate class stubs without autoload rules ([085c5f1](https://github.com/middag-io/actions/commit/085c5f14f2dbc68b8bac9cc69d046975d4fc6335))
+
+
+### Bug Fixes
+
+* **php-library-check:** match package names in linear time, ask Composer for its home and keep the stub copies not canonical ([48f971d](https://github.com/middag-io/actions/commit/48f971d92b0c86ae1faad5ca38111909fd0fd044))
+
 ## [1.11.0](https://github.com/middag-io/actions/compare/php-library-check-v1.10.0...php-library-check-v1.11.0) (2026-12-07)
 
 
