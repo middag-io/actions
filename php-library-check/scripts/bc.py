@@ -19,6 +19,16 @@ so a class that extends one of a development dependency (a conformance kit
 that extends PHPUnit's TestCase) is compared; without it roave cannot locate
 the parent and lists the class under Skipped, unchecked.
 
+A development dependency that ships class stubs without autoload rules (a
+stubs package that PHPStan scans, such as the stubs of a host platform) leaves
+the classes that extend those stubs Skipped even with require-dev.
+bc-extra-classmap names such a package and paths inside it: the run copies
+those paths from the vendor directory the library installed into a package of
+its own under the work directory, with the same name and version and a
+classmap over the paths, and points roave's composer installs at it through a
+path repository in a Composer home of its own (the global auth.json is linked,
+not copied). Each side then installs that copy and roave locates the stubs.
+
 Baseline: the explicit bc-baseline, or the latest published tag of the library
 read from the git tags, sorted by semantic version. While no stable tag
 exists, that is the latest pre-release tag; once a stable tag exists, the
@@ -44,6 +54,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -81,6 +92,9 @@ DECLARATION_RE = re.compile(
     r"(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b",
     re.MULTILINE,
 )
+# A Composer package name, and a path inside a package for bc-extra-classmap.
+PACKAGE_RE = re.compile(r"[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*")
+PACKAGE_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 API_TAG_RE = re.compile(r"(?:^[ \t]*\*?|/\*\*)[ \t]*@api(?![\w-])", re.MULTILINE)
 NOT_A_NAME = frozenset({"extends", "implements"})
 
@@ -95,6 +109,7 @@ class Options:
     baseline: str
     mode: str
     dev_dependencies: bool = True
+    extra_classmap: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def parse_bool(name: str, value: str) -> bool:
@@ -103,17 +118,49 @@ def parse_bool(name: str, value: str) -> bool:
     return value == "true"
 
 
-def parse_options(check: str, baseline: str, mode: str, dev_dependencies: str = "true") -> Options:
-    """Validates the four inputs; bc-baseline, bc-mode and bc-dev-dependencies need bc-check true."""
+def parse_extra_classmap(value: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """bc-extra-classmap: one "vendor/package:path" per line, a path inside the package.
+
+    Lines of one package are merged, in order. A path is relative, with no
+    "." or ".." segment.
+    """
+    packages: dict[str, list[str]] = {}
+    for raw in value.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        package, separator, path = line.partition(":")
+        path = path.rstrip("/")
+        segments = path.split("/")
+        if (
+            not separator
+            or not PACKAGE_RE.fullmatch(package)
+            or not PACKAGE_PATH_RE.fullmatch(path)
+            or any(segment in (".", "..") for segment in segments)
+        ):
+            raise BcError(f"bc-extra-classmap lines must read vendor/package:relative/path, got {line!r}")
+        packages.setdefault(package, [])
+        if path not in packages[package]:
+            packages[package].append(path)
+    return tuple((package, tuple(paths)) for package, paths in packages.items())
+
+
+def parse_options(
+    check: str, baseline: str, mode: str, dev_dependencies: str = "true", extra_classmap: str = ""
+) -> Options:
+    """Validates the inputs; bc-baseline, bc-mode, bc-dev-dependencies and bc-extra-classmap need bc-check true."""
     enabled = parse_bool("bc-check", check)
     dev = parse_bool("bc-dev-dependencies", dev_dependencies)
+    classmap = parse_extra_classmap(extra_classmap)
     if mode not in BC_MODES:
         raise BcError(f"bc-mode must be one of {', '.join(BC_MODES)}, got {mode!r}")
     if baseline and (not BASELINE_RE.fullmatch(baseline) or ".." in baseline or baseline.endswith((".lock", "/"))):
         raise BcError(f"bc-baseline must be a tag or a ref name without '..', got {baseline!r}")
-    if not enabled and (baseline or mode != "auto" or not dev):
-        raise BcError("bc-baseline, bc-mode and bc-dev-dependencies need bc-check true")
-    return Options(enabled, baseline, mode, dev)
+    if not enabled and (baseline or mode != "auto" or not dev or classmap):
+        raise BcError("bc-baseline, bc-mode, bc-dev-dependencies and bc-extra-classmap need bc-check true")
+    if classmap and not dev:
+        raise BcError("bc-extra-classmap needs bc-dev-dependencies true: the stubs are development dependencies")
+    return Options(enabled, baseline, mode, dev, classmap)
 
 
 def parse_semver(tag: str) -> tuple | None:
@@ -403,19 +450,114 @@ def print_untrusted(text: str) -> None:
     print(f"::{token}::", flush=True)
 
 
-def run_roave(project: Path, repo: Path, baseline: str, dev_dependencies: bool = True) -> tuple[int, str]:
+def installed_packages(vendor: Path) -> dict[str, dict]:
+    """The packages of vendor/composer/installed.json, by name (format 1 and 2)."""
+    path = vendor / "composer" / "installed.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise BcError(f"bc-extra-classmap reads {path}, which could not be read: {error}") from None
+    packages = data.get("packages", []) if isinstance(data, dict) else data
+    return {entry["name"]: entry for entry in packages if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
+
+
+def build_classmap_packages(
+    vendor: Path, entries: Sequence[tuple[str, Sequence[str]]], base: Path
+) -> list[Path]:
+    """Copies the named paths of each package into base/<package>, with a composer.json of
+    the same name and version whose autoload is a classmap over those paths."""
+    installed = installed_packages(vendor)
+    directories = []
+    for package, paths in entries:
+        info = installed.get(package)
+        if info is None or not isinstance(info.get("version"), str):
+            raise BcError(f"bc-extra-classmap names {package}, which is not installed in {vendor}")
+        source = (vendor / package).resolve()
+        target = base / package
+        if target.exists():
+            shutil.rmtree(target)
+        for path in paths:
+            origin = (source / path).resolve()
+            if origin != source and source not in origin.parents:
+                raise BcError(f"bc-extra-classmap path {package}:{path} leaves the package")
+            if not origin.is_dir() and not origin.is_file():
+                raise BcError(f"bc-extra-classmap path {package}:{path} does not exist in {source}")
+            destination = target / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if origin.is_dir():
+                shutil.copytree(origin, destination, symlinks=False)
+            else:
+                shutil.copy2(origin, destination)
+        manifest = {
+            "name": package,
+            "version": info["version"],
+            "type": "library",
+            "autoload": {"classmap": list(paths)},
+        }
+        if "license" in info:
+            manifest["license"] = info["license"]
+        (target / "composer.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        directories.append(target)
+    return directories
+
+
+def classmap_environment(work: Path, packages: Sequence[Path]) -> dict[str, str]:
+    """A Composer home whose config.json adds a path repository for each package,
+    before the repositories of the runner's global config.
+
+    The download cache stays the one of the runner, and the global auth.json is
+    linked into the new home, so that private dependencies still install.
+    """
+    current = os.environ.copy()
+    home = work / "classmap-home"
+    home.mkdir(parents=True, exist_ok=True)
+    original = Path(current.get("COMPOSER_HOME") or Path.home() / ".composer")
+    try:
+        cache = subprocess.run(
+            ["composer", "config", "--global", "cache-dir"], capture_output=True, text=True, check=False, env=current
+        ).stdout.strip()
+    except OSError:
+        cache = ""
+    auth = original / "auth.json"
+    link = home / "auth.json"
+    if auth.is_file() and not link.exists():
+        link.symlink_to(auth)
+    repositories: list = [{"type": "path", "url": str(path), "options": {"symlink": False}} for path in packages]
+    # The repositories of the runner's global config stay, after the copies, so
+    # that the copies win and nothing else changes.
+    try:
+        existing = json.loads((original / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing = {}
+    kept = existing.get("repositories") if isinstance(existing, dict) else None
+    if isinstance(kept, list):
+        repositories.extend(kept)
+    elif isinstance(kept, dict):
+        repositories.extend(entry if isinstance(entry, dict) else {name: entry} for name, entry in kept.items())
+    (home / "config.json").write_text(json.dumps({"repositories": repositories}, indent=2) + "\n", encoding="utf-8")
+    environment = {**current, "COMPOSER_HOME": str(home)}
+    if cache:
+        environment["COMPOSER_CACHE_DIR"] = cache
+    return environment
+
+
+def run_roave(
+    project: Path, repo: Path, baseline: str, dev_dependencies: bool = True, env: Mapping[str, str] | None = None
+) -> tuple[int, str]:
     command = ["php", str(project / ROAVE_BINARY), f"--from={baseline}", "--to=HEAD", "--format=markdown"]
     if dev_dependencies:
         command.append("--install-development-dependencies")
     print(f"::group::{' '.join(command)}", flush=True)
-    result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        command, cwd=repo, capture_output=True, text=True, check=False, env=dict(env) if env is not None else None
+    )
     print_untrusted(result.stdout + result.stderr)
     print("::endgroup::", flush=True)
     return result.returncode, result.stdout
 
 
 def command_plan(args: argparse.Namespace) -> int:
-    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode, args.bc_dev_dependencies)
+    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode, args.bc_dev_dependencies, getattr(args, "bc_extra_classmap", ""))
     if not options.check:
         print("BC check: off.")
         return 0
@@ -429,11 +571,13 @@ def command_plan(args: argparse.Namespace) -> int:
     verb = "Would run" if args.dry_run == "true" else "Will run"
     dev = "with" if options.dev_dependencies else "without"
     print(f"{verb} the @api BC check: baseline {baseline}, mode {mode}; {ROAVE_PACKAGE}:{ROAVE_CONSTRAINT} in a temporary directory, {dev} the require-dev dependencies of each side.")
+    for package, paths in options.extra_classmap:
+        print(f"{verb} with a classmap over {', '.join(paths)} of {package}, copied from the installed package into a path repository.")
     return 0
 
 
 def command_run(args: argparse.Namespace) -> int:
-    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode, args.bc_dev_dependencies)
+    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode, args.bc_dev_dependencies, getattr(args, "bc_extra_classmap", ""))
     if not options.check:
         return 0
     repo = Path(args.repo).resolve()
@@ -446,7 +590,12 @@ def command_run(args: argparse.Namespace) -> int:
         mode = derive_mode(baseline, options.mode)
         print(f"BC baseline: {baseline}. Mode: {mode}.", flush=True)
         api = api_symbols(baseline_php_sources(repo, baseline))
-        status, output = run_roave(install_roave(work), repo, baseline, options.dev_dependencies)
+        if options.extra_classmap:
+            packages = build_classmap_packages(repo / "vendor", options.extra_classmap, work / "classmap-packages")
+            environment = classmap_environment(work, packages)
+            status, output = run_roave(install_roave(work), repo, baseline, options.dev_dependencies, env=environment)
+        else:
+            status, output = run_roave(install_roave(work), repo, baseline, options.dev_dependencies)
         if status not in (ROAVE_EXIT_OK, ROAVE_EXIT_BREAKS):
             raise BcError(f"{ROAVE_PACKAGE} failed with exit code {status}")
     except BcError as error:
@@ -482,6 +631,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--bc-baseline", default="")
         command.add_argument("--bc-mode", default="auto")
         command.add_argument("--bc-dev-dependencies", default="true")
+        command.add_argument("--bc-extra-classmap", default="")
     plan.add_argument("--dry-run", default="false")
     run.add_argument("--repo", required=True)
     run.add_argument("--work-dir", required=True)

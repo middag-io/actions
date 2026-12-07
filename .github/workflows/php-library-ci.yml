@@ -172,6 +172,11 @@ on:
         type: string
         required: false
         default: auto
+      bc-extra-classmap:
+        description: Stubs packages without autoload rules for the BC check, one vendor/package:path per line, as in php-library-check. Empty adds nothing.
+        type: string
+        required: false
+        default: ""
       release-tag-guard:
         description: On a pull request, fail when a workflow file changes while a release is pending (the version in the release-please manifest has no tag yet).
         type: boolean
@@ -621,6 +626,7 @@ jobs:
           bc-check: "true"
           bc-baseline: ${{ inputs.bc-baseline }}
           bc-mode: ${{ inputs.bc-mode }}
+          bc-extra-classmap: ${{ inputs.bc-extra-classmap }}
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 

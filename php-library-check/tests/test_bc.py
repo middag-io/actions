@@ -86,6 +86,104 @@ class OptionsTest(unittest.TestCase):
                 bc.parse_options(*case)
 
 
+class ExtraClassmapTest(unittest.TestCase):
+    STUBS = "acme/host-stubs"
+
+    def test_lines_are_parsed_and_merged_by_package(self):
+        value = "acme/host-stubs:stubs/lib\n\n  acme/host-stubs:stubs/message/  \nacme/other:src\nacme/host-stubs:stubs/lib\n"
+        self.assertEqual(
+            bc.parse_extra_classmap(value),
+            (("acme/host-stubs", ("stubs/lib", "stubs/message")), ("acme/other", ("src",))),
+        )
+        self.assertEqual(bc.parse_options("true", "", "auto", "true", "acme/host-stubs:stubs").extra_classmap, (("acme/host-stubs", ("stubs",)),))
+
+    def test_rejects_bad_lines(self):
+        for line in (
+            "acme/host-stubs", "acme/host-stubs:", "acme/host-stubs:/stubs", "acme/host-stubs:../stubs",
+            "acme/host-stubs:stubs/../../x", "acme/host-stubs:./stubs", "Acme/Stubs:stubs", "acme:stubs",
+            "acme/host-stubs:stubs dir", "--option:stubs", "acme/host-stubs:-stubs",
+        ):
+            with self.subTest(line=line), self.assertRaises(bc.BcError):
+                bc.parse_extra_classmap(line)
+
+    def test_needs_the_check_and_the_dev_dependencies(self):
+        with self.assertRaises(bc.BcError):
+            bc.parse_options("false", "", "auto", "true", "acme/host-stubs:stubs")
+        with self.assertRaises(bc.BcError):
+            bc.parse_options("true", "", "auto", "false", "acme/host-stubs:stubs")
+
+    def vendor(self, root):
+        vendor = Path(root) / "vendor"
+        package = vendor / self.STUBS
+        (package / "stubs" / "lib" / "task").mkdir(parents=True)
+        (package / "stubs" / "lib" / "task" / "adhoc_task.stub.php").write_text("<?php namespace core\\task; abstract class adhoc_task {}\n")
+        (package / "stubs" / "message").mkdir(parents=True)
+        (package / "stubs" / "message" / "api.stub.php").write_text("<?php namespace core_message; class api {}\n")
+        (package / "stubs" / "other.stub.php").write_text("<?php class other {}\n")
+        (package / "composer.json").write_text('{"name": "acme/host-stubs", "autoload": {"files": []}}')
+        (vendor / "composer").mkdir()
+        (vendor / "composer" / "installed.json").write_text(
+            '{"packages": [{"name": "acme/host-stubs", "version": "v5.3.2", "license": ["GPL-3.0-or-later"]}]}'
+        )
+        return vendor
+
+    def test_the_package_copy_holds_the_paths_and_a_classmap_over_them(self):
+        with tempfile.TemporaryDirectory() as root:
+            vendor = self.vendor(root)
+            base = Path(root) / "work" / "packages"
+            [target] = bc.build_classmap_packages(vendor, ((self.STUBS, ("stubs/lib", "stubs/message")),), base)
+
+            self.assertEqual(target, base / self.STUBS)
+            manifest = __import__("json").loads((target / "composer.json").read_text())
+            self.assertEqual(manifest, {
+                "name": "acme/host-stubs", "version": "v5.3.2", "type": "library",
+                "autoload": {"classmap": ["stubs/lib", "stubs/message"]}, "license": ["GPL-3.0-or-later"],
+            })
+            self.assertTrue((target / "stubs" / "lib" / "task" / "adhoc_task.stub.php").is_file())
+            self.assertTrue((target / "stubs" / "message" / "api.stub.php").is_file())
+            self.assertFalse((target / "stubs" / "other.stub.php").exists(), "only the named paths are copied")
+
+    def test_a_package_that_is_not_installed_or_a_missing_path_stops_the_check(self):
+        with tempfile.TemporaryDirectory() as root:
+            vendor = self.vendor(root)
+            base = Path(root) / "work"
+            with self.assertRaisesRegex(bc.BcError, "not installed"):
+                bc.build_classmap_packages(vendor, (("acme/absent", ("stubs",)),), base)
+            with self.assertRaisesRegex(bc.BcError, "does not exist"):
+                bc.build_classmap_packages(vendor, ((self.STUBS, ("stubs/none",)),), base)
+
+    def test_a_link_that_leaves_the_package_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            vendor = self.vendor(root)
+            outside = Path(root) / "outside"
+            outside.mkdir()
+            (vendor / self.STUBS / "stubs" / "escape").symlink_to(outside)
+            with self.assertRaisesRegex(bc.BcError, "leaves the package"):
+                bc.build_classmap_packages(vendor, ((self.STUBS, ("stubs/escape",)),), Path(root) / "work")
+
+    def test_the_composer_home_adds_a_path_repository_and_links_the_auth(self):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path(root) / "home"
+            original.mkdir()
+            (original / "auth.json").write_text("{}")
+            (original / "config.json").write_text('{"repositories": [{"type": "composer", "url": "https://repo.example"}]}')
+            package = Path(root) / "packages" / self.STUBS
+            with mock.patch.dict(os.environ, {"COMPOSER_HOME": str(original)}), \
+                    mock.patch.object(bc.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/cache\n", "")):
+                env = bc.classmap_environment(Path(root) / "work", [package])
+
+            home = Path(env["COMPOSER_HOME"])
+            self.assertEqual(home, Path(root) / "work" / "classmap-home")
+            self.assertEqual(env["COMPOSER_CACHE_DIR"], "/cache")
+            config = __import__("json").loads((home / "config.json").read_text())
+            self.assertEqual(config, {"repositories": [
+                {"type": "path", "url": str(package), "options": {"symlink": False}},
+                {"type": "composer", "url": "https://repo.example"},
+            ]}, "the copy first, the runner's repositories kept")
+            self.assertTrue((home / "auth.json").is_symlink(), "linked, not copied")
+            self.assertEqual((home / "auth.json").resolve(), (original / "auth.json").resolve())
+
+
 class BaselineTest(unittest.TestCase):
     def test_semver_precedence(self):
         order = ["v1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta", "v1.0.0-beta", "v1.0.0-beta.2",
@@ -377,6 +475,31 @@ class RunTest(unittest.TestCase):
             code = bc.command_run(args)
         return code, work, out.getvalue(), roave
 
+    def test_an_extra_classmap_runs_roave_with_its_composer_home(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        repo = make_repository(root, "baseline", "v2.0.0-rc.6")
+        work = Path(root) / "work"
+        args = run_args(repo, work, bc_extra_classmap="acme/host-stubs:stubs/lib")
+        package = work / "classmap-packages" / "acme/host-stubs"
+        environment = {"COMPOSER_HOME": str(work / "classmap-home")}
+        with mock.patch.object(bc, "build_classmap_packages", return_value=[package]) as build, \
+                mock.patch.object(bc, "classmap_environment", return_value=environment) as home, \
+                mock.patch.object(bc, "install_roave", return_value=Path(root)), \
+                mock.patch.object(bc, "run_roave", return_value=(0, "")) as roave, \
+                redirect_stdout(io.StringIO()):
+            code = bc.command_run(args)
+
+        self.assertEqual(code, 0)
+        build.assert_called_once_with(Path(repo).resolve() / "vendor", (("acme/host-stubs", ("stubs/lib",)),), work.resolve() / "classmap-packages")
+        home.assert_called_once_with(work.resolve(), [package])
+        self.assertEqual(roave.call_args.kwargs["env"], environment)
+
+    def test_without_an_extra_classmap_roave_keeps_the_environment(self):
+        code, work, out, roave = self.run_with("v2.0.0-rc.6", 0, "")
+        self.assertEqual(code, 0)
+        self.assertNotIn("env", roave.call_args.kwargs)
+
     def test_report_mode_does_not_fail_on_a_break(self):
         code, work, out, roave = self.run_with("v2.0.0-rc.6", 3, API_BREAK_OUTPUT)
         self.assertEqual(code, 0)
@@ -458,6 +581,40 @@ class EndToEndTest(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
             code = bc.command_run(args)
         return code, work, out.getvalue()
+
+    def run_stubs_case(self, classmap):
+        """A library whose @api class extends a class of a stubs package without
+        autoload rules, served by a repository of the global Composer config."""
+        home = Path(tempfile.mkdtemp(dir=self.root))
+        (home / "config.json").write_text(__import__("json").dumps({"repositories": [
+            {"type": "path", "url": str(FIXTURES / "stubs-package"), "options": {"symlink": False}},
+        ]}))
+        repo = make_repository(self.root, "stubs-baseline", "v2.0.0-rc.1")
+        with mock.patch.dict(os.environ, {"COMPOSER_HOME": str(home)}):
+            subprocess.run(
+                ["composer", "install", "--no-interaction", "--no-progress", "--working-dir", str(repo)],
+                check=True, capture_output=True,
+            )
+            replace_tree(repo, "stubs-api-break")
+            work = Path(tempfile.mkdtemp(dir=self.root))
+            args = run_args(repo, work, bc_extra_classmap=classmap)
+            with mock.patch.object(bc, "install_roave", return_value=self.project), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                code = bc.command_run(args)
+        return code, work, out.getvalue()
+
+    def test_a_class_that_extends_a_stub_is_skipped_without_the_classmap(self):
+        code, work, out = self.run_stubs_case("")
+        self.assertEqual(code, 0, out)
+        self.assertIn('Class "Host\\Task" could not be found in the located source', out)
+        self.assertEqual(read_outputs(work / "output.txt")["bc-breaks"], "0", "the removed method is not seen")
+
+    def test_with_the_classmap_a_class_that_extends_a_stub_is_compared(self):
+        code, work, out = self.run_stubs_case("fixture/host-stubs:stubs")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("could not be found in the located source", out)
+        self.assertEqual(read_outputs(work / "output.txt")["bc-breaks"], "1")
+        self.assertIn("- [BC] Method Fixture\\Stubs\\Job#label() was removed", (work / "bc-report.md").read_text())
 
     def test_removed_api_method_is_in_the_report(self):
         code, work, out = self.run_case("api-break")

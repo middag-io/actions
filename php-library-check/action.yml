@@ -156,6 +156,18 @@ inputs:
       installed in the job. Needs bc-check true when false.
     required: false
     default: "true"
+  bc-extra-classmap:
+    description: >-
+      Development dependencies that ship class stubs without autoload rules,
+      one "vendor/package:path" per line (a path inside the package, relative,
+      without "." or ".."). The BC check copies those paths from the installed
+      package into a path repository with a classmap over them, so that roave
+      locates the stubs on both sides and compares the classes that extend
+      them instead of listing them as Skipped (a side with a committed
+      composer.lock installs the locked package instead). Empty adds nothing.
+      Needs bc-check true and bc-dev-dependencies true.
+    required: false
+    default: ""
   mutation:
     description: >-
       Run mutation testing with Infection (a pinned PHAR, SHA-256 checked) on
@@ -310,6 +322,7 @@ runs:
         BC_BASELINE: ${{ inputs.bc-baseline }}
         BC_MODE: ${{ inputs.bc-mode }}
         BC_DEV_DEPENDENCIES: ${{ inputs.bc-dev-dependencies }}
+        BC_EXTRA_CLASSMAP: ${{ inputs.bc-extra-classmap }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/bc.py" plan \
@@ -317,6 +330,7 @@ runs:
           --bc-baseline="$BC_BASELINE" \
           --bc-mode="$BC_MODE" \
           --bc-dev-dependencies="$BC_DEV_DEPENDENCIES" \
+          --bc-extra-classmap="$BC_EXTRA_CLASSMAP" \
           --dry-run="$DRY_RUN"
 
     # Validates the mutation and taint inputs; a dry run prints what each
@@ -413,6 +427,7 @@ runs:
         BC_BASELINE: ${{ inputs.bc-baseline }}
         BC_MODE: ${{ inputs.bc-mode }}
         BC_DEV_DEPENDENCIES: ${{ inputs.bc-dev-dependencies }}
+        BC_EXTRA_CLASSMAP: ${{ inputs.bc-extra-classmap }}
         LIBRARY_PATH: ${{ inputs.path }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/bc.py" run \
@@ -420,6 +435,7 @@ runs:
           --bc-baseline="$BC_BASELINE" \
           --bc-mode="$BC_MODE" \
           --bc-dev-dependencies="$BC_DEV_DEPENDENCIES" \
+          --bc-extra-classmap="$BC_EXTRA_CLASSMAP" \
           --repo="$GITHUB_WORKSPACE/$LIBRARY_PATH" \
           --work-dir="$RUNNER_TEMP/php-library-check-bc" \
           --summary-file="$GITHUB_STEP_SUMMARY" \
