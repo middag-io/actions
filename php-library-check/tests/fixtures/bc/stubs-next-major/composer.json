@@ -5,7 +5,7 @@
         "php": ">=8.3"
     },
     "require-dev": {
-        "fixture/host-stubs": "2.0.0"
+        "fixture/host-stubs": "^2.0"
     },
     "autoload": {
         "psr-4": {

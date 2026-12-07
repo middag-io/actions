@@ -36,7 +36,9 @@ API = {NAMESPACE + "Greeter"}
 
 
 def git(repo, *args):
-    subprocess.run([*GIT, "-C", str(repo), *args], check=True, capture_output=True)
+    result = subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed ({result.returncode}): {result.stdout}{result.stderr}")
 
 
 def make_repository(root, tree, tag=None):
