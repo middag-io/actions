@@ -13,6 +13,12 @@ Two subcommands, both called by action.yml:
         report (a file, the job summary and the step outputs) and sets the
         exit code from the mode.
 
+roave reads the classes of each side from a composer install of that side.
+With bc-dev-dependencies true (the default) the install includes require-dev,
+so a class that extends one of a development dependency (a conformance kit
+that extends PHPUnit's TestCase) is compared; without it roave cannot locate
+the parent and lists the class under Skipped, unchecked.
+
 Baseline: the explicit bc-baseline, or the latest published tag of the library
 read from the git tags, sorted by semantic version. While no stable tag
 exists, that is the latest pre-release tag; once a stable tag exists, the
@@ -88,6 +94,7 @@ class Options:
     check: bool
     baseline: str
     mode: str
+    dev_dependencies: bool = True
 
 
 def parse_bool(name: str, value: str) -> bool:
@@ -96,16 +103,17 @@ def parse_bool(name: str, value: str) -> bool:
     return value == "true"
 
 
-def parse_options(check: str, baseline: str, mode: str) -> Options:
-    """Validates the three inputs; bc-baseline and bc-mode need bc-check true."""
+def parse_options(check: str, baseline: str, mode: str, dev_dependencies: str = "true") -> Options:
+    """Validates the four inputs; bc-baseline, bc-mode and bc-dev-dependencies need bc-check true."""
     enabled = parse_bool("bc-check", check)
+    dev = parse_bool("bc-dev-dependencies", dev_dependencies)
     if mode not in BC_MODES:
         raise BcError(f"bc-mode must be one of {', '.join(BC_MODES)}, got {mode!r}")
     if baseline and (not BASELINE_RE.fullmatch(baseline) or ".." in baseline or baseline.endswith((".lock", "/"))):
         raise BcError(f"bc-baseline must be a tag or a ref name without '..', got {baseline!r}")
-    if not enabled and (baseline or mode != "auto"):
-        raise BcError("bc-baseline and bc-mode need bc-check true")
-    return Options(enabled, baseline, mode)
+    if not enabled and (baseline or mode != "auto" or not dev):
+        raise BcError("bc-baseline, bc-mode and bc-dev-dependencies need bc-check true")
+    return Options(enabled, baseline, mode, dev)
 
 
 def parse_semver(tag: str) -> tuple | None:
@@ -395,8 +403,10 @@ def print_untrusted(text: str) -> None:
     print(f"::{token}::", flush=True)
 
 
-def run_roave(project: Path, repo: Path, baseline: str) -> tuple[int, str]:
+def run_roave(project: Path, repo: Path, baseline: str, dev_dependencies: bool = True) -> tuple[int, str]:
     command = ["php", str(project / ROAVE_BINARY), f"--from={baseline}", "--to=HEAD", "--format=markdown"]
+    if dev_dependencies:
+        command.append("--install-development-dependencies")
     print(f"::group::{' '.join(command)}", flush=True)
     result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
     print_untrusted(result.stdout + result.stderr)
@@ -405,7 +415,7 @@ def run_roave(project: Path, repo: Path, baseline: str) -> tuple[int, str]:
 
 
 def command_plan(args: argparse.Namespace) -> int:
-    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode)
+    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode, args.bc_dev_dependencies)
     if not options.check:
         print("BC check: off.")
         return 0
@@ -417,12 +427,13 @@ def command_plan(args: argparse.Namespace) -> int:
     else:
         mode = "report while the baseline is a pre-release, block once it is a stable release"
     verb = "Would run" if args.dry_run == "true" else "Will run"
-    print(f"{verb} the @api BC check: baseline {baseline}, mode {mode}; {ROAVE_PACKAGE}:{ROAVE_CONSTRAINT} in a temporary directory.")
+    dev = "with" if options.dev_dependencies else "without"
+    print(f"{verb} the @api BC check: baseline {baseline}, mode {mode}; {ROAVE_PACKAGE}:{ROAVE_CONSTRAINT} in a temporary directory, {dev} the require-dev dependencies of each side.")
     return 0
 
 
 def command_run(args: argparse.Namespace) -> int:
-    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode)
+    options = parse_options(args.bc_check, args.bc_baseline, args.bc_mode, args.bc_dev_dependencies)
     if not options.check:
         return 0
     repo = Path(args.repo).resolve()
@@ -435,7 +446,7 @@ def command_run(args: argparse.Namespace) -> int:
         mode = derive_mode(baseline, options.mode)
         print(f"BC baseline: {baseline}. Mode: {mode}.", flush=True)
         api = api_symbols(baseline_php_sources(repo, baseline))
-        status, output = run_roave(install_roave(work), repo, baseline)
+        status, output = run_roave(install_roave(work), repo, baseline, options.dev_dependencies)
         if status not in (ROAVE_EXIT_OK, ROAVE_EXIT_BREAKS):
             raise BcError(f"{ROAVE_PACKAGE} failed with exit code {status}")
     except BcError as error:
@@ -470,6 +481,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--bc-check", default="false")
         command.add_argument("--bc-baseline", default="")
         command.add_argument("--bc-mode", default="auto")
+        command.add_argument("--bc-dev-dependencies", default="true")
     plan.add_argument("--dry-run", default="false")
     run.add_argument("--repo", required=True)
     run.add_argument("--work-dir", required=True)

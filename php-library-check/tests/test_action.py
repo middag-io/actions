@@ -212,15 +212,16 @@ class ActionWiringTest(unittest.TestCase):
             with self.subTest(step=name):
                 if name in (BC_PLAN_STEP, BC_STEP):
                     self.assertEqual(
-                        {key: step["env"][key] for key in ("BC_CHECK", "BC_BASELINE", "BC_MODE")},
+                        {key: step["env"][key] for key in ("BC_CHECK", "BC_BASELINE", "BC_MODE", "BC_DEV_DEPENDENCIES")},
                         {
                             "BC_CHECK": "${{ inputs.bc-check }}",
                             "BC_BASELINE": "${{ inputs.bc-baseline }}",
                             "BC_MODE": "${{ inputs.bc-mode }}",
+                            "BC_DEV_DEPENDENCIES": "${{ inputs.bc-dev-dependencies }}",
                         },
                     )
                 else:
-                    for bc_input in ("inputs.bc-check", "inputs.bc-baseline", "inputs.bc-mode"):
+                    for bc_input in ("inputs.bc-check", "inputs.bc-baseline", "inputs.bc-mode", "inputs.bc-dev-dependencies"):
                         self.assertNotIn(bc_input, values)
 
     def test_bc_runs_only_when_asked_and_not_in_a_dry_run(self):
@@ -255,11 +256,12 @@ class ActionWiringTest(unittest.TestCase):
                 self.assertIn(f"value: ${{{{ steps.bc.outputs.{output} }}}}", text)
 
     def test_bc_inputs_have_safe_defaults(self):
-        self.assertTrue({"bc-check", "bc-baseline", "bc-mode"} <= set(action_inputs(ACTION)))
+        self.assertTrue({"bc-check", "bc-baseline", "bc-mode", "bc-dev-dependencies"} <= set(action_inputs(ACTION)))
         with open(ACTION, encoding="utf-8") as handle:
             text = handle.read()
         self.assertRegex(text, r'  bc-check:\n(?:    .*\n)*?    default: "false"')
         self.assertRegex(text, r'  bc-mode:\n(?:    .*\n)*?    default: auto')
+        self.assertRegex(text, r'  bc-dev-dependencies:\n(?:    .*\n)*?    default: "true"')
 
     def test_mutation_and_taint_inputs_are_off_by_default(self):
         with open(ACTION, encoding="utf-8") as handle:
