@@ -10,7 +10,13 @@ The main input is ``allowed-packages``: globs of the vendors and packages that
 may be a runtime dependency (``vendor/*``, ``vendor/package``). The optional
 ``allowed-namespaces`` lists namespaces of a host API that is not a Composer
 package (a framework or CMS the library adapts); it never widens the
-composer.json and composer.lock checks. What is
+composer.json and composer.lock checks. The optional ``allowed-imports``
+narrows the PHP sources check: globs of the packages whose namespaces the
+sources may import, which should match the direct ``require`` of
+composer.json. Set, a source name of a package fails unless that package is
+in ``allowed-imports``, in ``allowed-packages`` and in the direct ``require``,
+so a transitive package that only the lock holds can be allowed at runtime
+without being importable. Empty, every allowed package is importable. What is
 scanned, and only that (prose such as a README is never read):
 
   * composer.json: every ``require`` entry must match the allowlist; ``php``,
@@ -27,7 +33,10 @@ scanned, and only that (prose such as a README is never read):
     composer.lock. Names without a namespace separator are global and are
     never checked. Without a composer.lock, an allowed package is recognised
     by its vendor: the first namespace segment equals the vendor of an allowlist
-    glob that has a literal vendor.
+    glob that has a literal vendor. With ``allowed-imports`` set, only the
+    packages it matches, in the direct ``require``, give namespaces (without a
+    lock: only the literal vendors of its globs that the direct ``require``
+    names).
 
 Binaries called by scripts, ``bin/`` or workflows are not checked: telling a
 tool of the allowed packages from a shell builtin or a system command needs a
@@ -85,6 +94,15 @@ def build_allowlist(value: str) -> tuple[str, ...]:
     for item in items:
         if not re.fullmatch(r"[a-z0-9_.*-]+/[a-z0-9_.*-]+", item):
             raise CheckError(f"input allowed-packages: {item!r} is not a package name or a glob such as vendor/* or vendor/package")
+    return items
+
+
+def build_imports(value: str) -> tuple[str, ...]:
+    """Globs of the packages the sources may import; empty keeps every allowed package importable."""
+    items = tuple(item.lower() for item in split_list(value))
+    for item in items:
+        if not re.fullmatch(r"[a-z0-9_.*-]+/[a-z0-9_.*-]+", item):
+            raise CheckError(f"input allowed-imports: {item!r} is not a package name or a glob such as vendor/* or vendor/package")
     return items
 
 
@@ -198,20 +216,62 @@ def autoload_namespaces(section: object) -> list[str]:
     return found
 
 
-def allowed_namespaces(directory: Path, allowlist: Sequence[str]) -> tuple[list[str], list[str]]:
-    """Returns (namespace prefixes, vendor segments) a source file may use."""
+def direct_requires(directory: Path) -> set[str]:
+    """Lower-cased package names of the composer.json ``require``, platform entries left out."""
+    entries = read_json(directory / "composer.json").get("require") or {}
+    if not isinstance(entries, dict):
+        raise CheckError("composer.json: require is not an object")
+    return {name.lower() for name in entries if not PLATFORM.match(name)}
+
+
+def importable(name: str, allowlist: Sequence[str], imports: Sequence[str], requires: set[str]) -> bool:
+    """True when the sources may import the namespaces of the package called name."""
+    if not allowed(allowlist, name):
+        return False
+    return not imports or (allowed(imports, name) and name.lower() in requires)
+
+
+def allowed_namespaces(directory: Path, allowlist: Sequence[str], imports: Sequence[str] = ()) -> tuple[list[str], list[str], dict[str, str]]:
+    """Returns (namespace prefixes, vendor segments) a source file may use, and the
+    namespace prefixes of the other locked packages, mapped to their package names."""
     data = read_json(directory / "composer.json")
     prefixes = list(CORE_NAMESPACES) + autoload_namespaces(data.get("autoload")) + autoload_namespaces(data.get("autoload-dev"))
+    requires = direct_requires(directory) if imports else set()
     vendors: list[str] = []
+    owners: dict[str, str] = {}
     entries = lock_packages(directory)
     if entries is None:
         # No lock: recognise a package by its vendor, the only thing the globs say.
-        vendors = [pattern.split("/")[0] for pattern in allowlist if "*" not in pattern.split("/")[0]]
+        vendors = [pattern.split("/")[0] for pattern in (imports or allowlist) if "*" not in pattern.split("/")[0]]
+        if imports:
+            vendors = [vendor for vendor in vendors if any(name.split("/")[0] == vendor for name in requires)]
     else:
         for entry in entries:
-            if allowed(allowlist, str(entry["name"])):
+            name = str(entry["name"])
+            if importable(name, allowlist, imports, requires):
                 prefixes += autoload_namespaces(entry.get("autoload"))
-    return prefixes, vendors
+            else:
+                owners.update((prefix.lower(), name) for prefix in autoload_namespaces(entry.get("autoload")))
+    return prefixes, vendors, owners
+
+
+def owner_of(name: str, owners: Mapping[str, str]) -> str | None:
+    """The locked package whose autoload namespace holds name, the longest prefix first."""
+    lowered = name.lower().strip("\\")
+    for prefix in sorted(owners, key=len, reverse=True):
+        if lowered == prefix or lowered.startswith(prefix + "\\"):
+            return owners[prefix]
+    return None
+
+
+def import_reason(verb: str, name: str, package: str | None, allowlist: Sequence[str], imports: Sequence[str], requires: set[str]) -> str:
+    """Why a source name is not allowed, naming the locked package that holds it when there is one."""
+    if package is not None and imports and allowed(allowlist, package):
+        if not allowed(imports, package):
+            return f"{verb} {name} from {package}, which is not in allowed-imports"
+        if package.lower() not in requires:
+            return f"{verb} {name} from {package}, which composer.json does not require directly"
+    return f"{verb} {name}, which is not in the allowlist (the library's own, PHP core or an allowed package)"
 
 
 def namespace_allowed(name: str, prefixes: Sequence[str], vendors: Sequence[str], host: Sequence[str] = ()) -> bool:
@@ -325,8 +385,9 @@ def imported_names(clause: str) -> list[str]:
     return names
 
 
-def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = ()) -> tuple[list[Hit], int]:
-    prefixes, vendors = allowed_namespaces(directory, allowlist)
+def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = (), imports: Sequence[str] = ()) -> tuple[list[Hit], int]:
+    prefixes, vendors, owners = allowed_namespaces(directory, allowlist, imports)
+    requires = direct_requires(directory) if imports else set()
     files = sorted({path for source in sources for path in directory.glob(f"{source}/**/*.php") if path.is_file() and not path.is_symlink()})
     hits = []
     for path in files:
@@ -347,15 +408,15 @@ def scan_php(directory: Path, allowlist: Sequence[str], sources: Sequence[str], 
                 found.setdefault((number, match.group(1).replace("\\\\", "\\")), "uses")
         for (number, name), verb in sorted(found.items()):
             if not namespace_allowed(name, prefixes, vendors, host):
-                hits.append(Hit(relative, number, f"{verb} {name}, which is not in the allowlist (the library's own, PHP core or an allowed package)"))
+                hits.append(Hit(relative, number, import_reason(verb, name, owner_of(name, owners), allowlist, imports, requires)))
     return hits, len(files)
 
 
-def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = ()) -> tuple[list[Hit], int]:
+def scan(directory: Path, allowlist: Sequence[str], sources: Sequence[str], host: Sequence[str] = (), imports: Sequence[str] = ()) -> tuple[list[Hit], int]:
     """Returns the hits and the number of files read."""
     hits = scan_composer_json(directory, allowlist) + scan_composer_lock(directory, allowlist)
     scanned = 1 + (directory / "composer.lock").is_file()
-    php_hits, php_files = scan_php(directory, allowlist, sources, host)
+    php_hits, php_files = scan_php(directory, allowlist, sources, host, imports)
     return hits + php_hits, scanned + php_files
 
 
@@ -379,18 +440,20 @@ def write_summary(summary_file: str, hits: Sequence[Hit], scanned: int) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+def prepare(args: argparse.Namespace) -> tuple[Path, tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     allowlist = build_allowlist(args.allowed_packages)
+    imports = build_imports(args.allowed_imports)
     host = build_namespaces(args.allowed_namespaces)
     directory = resolve_directory(Path(args.workspace), args.path)
-    return directory, allowlist, resolve_sources(directory, args.source_directories), host
+    return directory, allowlist, resolve_sources(directory, args.source_directories), host, imports
 
 
 def run_plan(args: argparse.Namespace) -> int:
     dry_run = parse_bool("dry-run", args.dry_run)
-    directory, allowlist, sources, host = prepare(args)
+    directory, allowlist, sources, host, imports = prepare(args)
     print(("would scan: " if dry_run else "plan: ") + str(directory))
     print("allowed packages: " + ", ".join(allowlist))
+    print("allowed imports: " + (", ".join(imports) if imports else "every allowed package"))
     if host:
         print("allowed namespaces: " + ", ".join(host))
     print("source directories: " + (", ".join(sources) or "none"))
@@ -398,8 +461,8 @@ def run_plan(args: argparse.Namespace) -> int:
 
 
 def run_check(args: argparse.Namespace) -> int:
-    directory, allowlist, sources, host = prepare(args)
-    hits, scanned = scan(directory, allowlist, sources, host)
+    directory, allowlist, sources, host, imports = prepare(args)
+    hits, scanned = scan(directory, allowlist, sources, host, imports)
     for hit in hits:
         print(hit.render())
     write_summary(args.summary_file, hits, scanned)
@@ -427,6 +490,7 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--workspace", default=".")
         sub.add_argument("--path", default=".")
         sub.add_argument("--allowed-packages", default="")
+        sub.add_argument("--allowed-imports", default="")
         sub.add_argument("--allowed-namespaces", default="")
         sub.add_argument("--source-directories", default="src, classes")
         sub.add_argument("--github-output", default="")

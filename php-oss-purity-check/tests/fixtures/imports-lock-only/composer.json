@@ -1,0 +1,13 @@
+{
+    "name": "acme/imports-lock-only",
+    "require": {
+        "php": ">=8.3",
+        "acme-io/framework": "^2.0",
+        "psr/log": "^3.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Acme\\ImportsLockOnly\\": "src/"
+        }
+    }
+}

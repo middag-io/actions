@@ -8,8 +8,9 @@ name: PHP OSS purity check
 description: >-
   Checks composer.json, composer.lock and the PHP source directories against
   the allowed-packages input: a runtime package, or an imported namespace, that
-  is not the library's own, PHP core or an allowed package fails. Publishes and
-  deletes nothing.
+  is not the library's own, PHP core or an allowed package fails; the optional
+  allowed-imports input narrows the importable packages to the direct ones.
+  Publishes and deletes nothing.
 
 inputs:
   path:
@@ -22,6 +23,18 @@ inputs:
       dependency (vendor/*, vendor/package), separated by commas or new lines.
       Required: an empty list fails. Platform entries (php, ext-*, lib-*) are
       ignored.
+    required: false
+    default: ""
+  allowed-imports:
+    description: >-
+      Globs of the Composer packages whose namespaces the PHP sources may
+      import (vendor/*, vendor/package), separated by commas or new lines; it
+      should match the direct require of composer.json. Set, a source name of
+      a package fails unless that package is in allowed-imports, in
+      allowed-packages and in the direct require, so a transitive package of
+      composer.lock can stay allowed at runtime without being importable.
+      Optional; empty keeps every allowed package importable. Never widens
+      allowed-packages.
     required: false
     default: ""
   allowed-namespaces:
@@ -58,6 +71,7 @@ runs:
       env:
         CHECK_PATH: ${{ inputs.path }}
         ALLOWED_PACKAGES: ${{ inputs.allowed-packages }}
+        ALLOWED_IMPORTS: ${{ inputs.allowed-imports }}
         ALLOWED_NAMESPACES: ${{ inputs.allowed-namespaces }}
         SOURCE_DIRECTORIES: ${{ inputs.source-directories }}
         DRY_RUN: ${{ inputs.dry-run }}
@@ -66,6 +80,7 @@ runs:
           --workspace="$GITHUB_WORKSPACE" \
           --path="$CHECK_PATH" \
           --allowed-packages="$ALLOWED_PACKAGES" \
+          --allowed-imports="$ALLOWED_IMPORTS" \
           --allowed-namespaces="$ALLOWED_NAMESPACES" \
           --source-directories="$SOURCE_DIRECTORIES" \
           --dry-run="$DRY_RUN"
@@ -77,6 +92,7 @@ runs:
       env:
         CHECK_PATH: ${{ inputs.path }}
         ALLOWED_PACKAGES: ${{ inputs.allowed-packages }}
+        ALLOWED_IMPORTS: ${{ inputs.allowed-imports }}
         ALLOWED_NAMESPACES: ${{ inputs.allowed-namespaces }}
         SOURCE_DIRECTORIES: ${{ inputs.source-directories }}
       run: |
@@ -84,6 +100,7 @@ runs:
           --workspace="$GITHUB_WORKSPACE" \
           --path="$CHECK_PATH" \
           --allowed-packages="$ALLOWED_PACKAGES" \
+          --allowed-imports="$ALLOWED_IMPORTS" \
           --allowed-namespaces="$ALLOWED_NAMESPACES" \
           --source-directories="$SOURCE_DIRECTORIES" \
           --github-output="$GITHUB_OUTPUT" \
