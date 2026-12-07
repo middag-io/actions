@@ -1,0 +1,15 @@
+{
+    "name": "fixture/bc-stubs-library",
+    "type": "library",
+    "require": {
+        "php": ">=8.3"
+    },
+    "require-dev": {
+        "fixture/host-stubs": "1.0.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\Stubs\\": "src/"
+        }
+    }
+}
