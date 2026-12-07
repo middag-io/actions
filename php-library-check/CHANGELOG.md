@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0](https://github.com/middag-io/actions/compare/php-library-check-v1.10.0...php-library-check-v1.11.0) (2026-12-07)
+
+
+### Features
+
+* **php-library-check:** install the require-dev dependencies of each side for the BC check ([af3a46a](https://github.com/middag-io/actions/commit/af3a46a4c1d6a50b59e879b0f99b17bb54f96c9c))
+
 ## [1.10.0](https://github.com/middag-io/actions/compare/php-library-check-v1.9.0...php-library-check-v1.10.0) (2026-12-07)
 
 
