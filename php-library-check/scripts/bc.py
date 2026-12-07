@@ -93,7 +93,9 @@ DECLARATION_RE = re.compile(
     re.MULTILINE,
 )
 # A Composer package name, and a path inside a package for bc-extra-classmap.
-PACKAGE_RE = re.compile(r"[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*")
+# Separators are mandatory inside the repeated group, so a match never backtracks
+# over the ways of splitting one run of characters.
+PACKAGE_RE = re.compile(r"[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*")
 PACKAGE_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 API_TAG_RE = re.compile(r"(?:^[ \t]*\*?|/\*\*)[ \t]*@api(?![\w-])", re.MULTILINE)
 NOT_A_NAME = frozenset({"extends", "implements"})
@@ -485,7 +487,10 @@ def build_classmap_packages(
             destination = target / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             if origin.is_dir():
-                shutil.copytree(origin, destination, symlinks=False)
+                for entry in origin.rglob("*"):
+                    if entry.is_symlink():
+                        raise BcError(f"bc-extra-classmap path {package}:{path} holds a link, {entry.relative_to(source)}")
+                shutil.copytree(origin, destination, symlinks=True)
             else:
                 shutil.copy2(origin, destination)
         manifest = {
@@ -501,6 +506,16 @@ def build_classmap_packages(
     return directories
 
 
+def global_config(env: Mapping[str, str], key: str) -> str:
+    """A value of Composer's global config (home, cache-dir), or an empty string."""
+    try:
+        return subprocess.run(
+            ["composer", "config", "--global", key], capture_output=True, text=True, check=False, env=dict(env)
+        ).stdout.strip()
+    except OSError:
+        return ""
+
+
 def classmap_environment(work: Path, packages: Sequence[Path]) -> dict[str, str]:
     """A Composer home whose config.json adds a path repository for each package,
     before the repositories of the runner's global config.
@@ -511,18 +526,24 @@ def classmap_environment(work: Path, packages: Sequence[Path]) -> dict[str, str]
     current = os.environ.copy()
     home = work / "classmap-home"
     home.mkdir(parents=True, exist_ok=True)
-    original = Path(current.get("COMPOSER_HOME") or Path.home() / ".composer")
-    try:
-        cache = subprocess.run(
-            ["composer", "config", "--global", "cache-dir"], capture_output=True, text=True, check=False, env=current
-        ).stdout.strip()
-    except OSError:
-        cache = ""
+    # Composer's own answer: COMPOSER_HOME, ~/.composer or the XDG directory.
+    original = Path(global_config(current, "home") or current.get("COMPOSER_HOME") or Path.home() / ".composer")
+    cache = global_config(current, "cache-dir")
     auth = original / "auth.json"
     link = home / "auth.json"
-    if auth.is_file() and not link.exists():
-        link.symlink_to(auth)
-    repositories: list = [{"type": "path", "url": str(path), "options": {"symlink": False}} for path in packages]
+    try:
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        if auth.is_file():
+            link.symlink_to(auth)
+    except OSError as error:
+        raise BcError(f"bc-extra-classmap could not link the global auth.json: {error}") from None
+    # canonical false: a side whose constraint the copy does not satisfy installs
+    # the package from the other repositories (its classes are then Skipped
+    # there) instead of failing.
+    repositories: list = [
+        {"type": "path", "url": str(path), "canonical": False, "options": {"symlink": False}} for path in packages
+    ]
     # The repositories of the runner's global config stay, after the copies, so
     # that the copies win and nothing else changes.
     try:

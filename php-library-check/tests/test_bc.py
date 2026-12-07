@@ -161,15 +161,24 @@ class ExtraClassmapTest(unittest.TestCase):
             with self.assertRaisesRegex(bc.BcError, "leaves the package"):
                 bc.build_classmap_packages(vendor, ((self.STUBS, ("stubs/escape",)),), Path(root) / "work")
 
+    def composer_config(self, home, cache="/cache"):
+        """A fake `composer config --global <key>` that answers home and cache-dir."""
+        def run(command, **kwargs):
+            answer = {"home": str(home), "cache-dir": cache}.get(command[-1], "")
+            return subprocess.CompletedProcess(command, 0, answer + "\n", "")
+        return run
+
     def test_the_composer_home_adds_a_path_repository_and_links_the_auth(self):
         with tempfile.TemporaryDirectory() as root:
-            original = Path(root) / "home"
-            original.mkdir()
+            # Composer reports its home itself: an XDG home, not COMPOSER_HOME.
+            original = Path(root) / "config" / "composer"
+            original.mkdir(parents=True)
             (original / "auth.json").write_text("{}")
             (original / "config.json").write_text('{"repositories": [{"type": "composer", "url": "https://repo.example"}]}')
             package = Path(root) / "packages" / self.STUBS
-            with mock.patch.dict(os.environ, {"COMPOSER_HOME": str(original)}), \
-                    mock.patch.object(bc.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/cache\n", "")):
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                    mock.patch.object(bc.subprocess, "run", side_effect=self.composer_config(original)):
+                os.environ.pop("COMPOSER_HOME", None)
                 env = bc.classmap_environment(Path(root) / "work", [package])
 
             home = Path(env["COMPOSER_HOME"])
@@ -177,11 +186,39 @@ class ExtraClassmapTest(unittest.TestCase):
             self.assertEqual(env["COMPOSER_CACHE_DIR"], "/cache")
             config = __import__("json").loads((home / "config.json").read_text())
             self.assertEqual(config, {"repositories": [
-                {"type": "path", "url": str(package), "options": {"symlink": False}},
+                {"type": "path", "url": str(package), "canonical": False, "options": {"symlink": False}},
                 {"type": "composer", "url": "https://repo.example"},
-            ]}, "the copy first, the runner's repositories kept")
+            ]}, "the copy first and not canonical, the runner's repositories kept")
             self.assertTrue((home / "auth.json").is_symlink(), "linked, not copied")
             self.assertEqual((home / "auth.json").resolve(), (original / "auth.json").resolve())
+
+    def test_a_dangling_auth_link_is_replaced_and_no_auth_leaves_none(self):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path(root) / "home"
+            original.mkdir()
+            work = Path(root) / "work"
+            (work / "classmap-home").mkdir(parents=True)
+            (work / "classmap-home" / "auth.json").symlink_to(Path(root) / "gone.json")
+            with mock.patch.object(bc.subprocess, "run", side_effect=self.composer_config(original)):
+                env = bc.classmap_environment(work, [])
+            self.assertFalse((Path(env["COMPOSER_HOME"]) / "auth.json").is_symlink(), "no global auth.json, no link")
+
+    def test_a_link_inside_a_named_directory_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            vendor = self.vendor(root)
+            outside = Path(root) / "secret.txt"
+            outside.write_text("x")
+            (vendor / self.STUBS / "stubs" / "lib" / "task" / "leak.stub.php").symlink_to(outside)
+            with self.assertRaisesRegex(bc.BcError, "holds a link"):
+                bc.build_classmap_packages(vendor, ((self.STUBS, ("stubs/lib",)),), Path(root) / "work")
+
+    def test_the_package_name_is_matched_in_linear_time(self):
+        hostile = "a" * 40 + "!" + "/b"
+        started = time.monotonic()
+        with self.assertRaises(bc.BcError):
+            bc.parse_extra_classmap(hostile + ":stubs")
+        self.assertIsNone(bc.PACKAGE_RE.fullmatch("a-" * 5000 + "/x" + "_" * 3))
+        self.assertLess(time.monotonic() - started, 1.0)
 
 
 class BaselineTest(unittest.TestCase):
@@ -608,6 +645,32 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('Class "Host\\Task" could not be found in the located source', out)
         self.assertEqual(read_outputs(work / "output.txt")["bc-breaks"], "0", "the removed method is not seen")
+
+    def test_a_base_that_does_not_accept_the_copied_version_installs_the_original(self):
+        """The head installs stubs 2.0.0, the base requires 1.0.0: with the copy not
+        canonical the base installs 1.0.0 from the runner's repositories, and the
+        check runs (the base side lists the class as Skipped) instead of failing."""
+        home = Path(tempfile.mkdtemp(dir=self.root))
+        (home / "config.json").write_text(__import__("json").dumps({"repositories": [
+            # Two versions of one package, as a registry serves them.
+            {"type": "path", "url": str(FIXTURES / "stubs-package"), "canonical": False, "options": {"symlink": False}},
+            {"type": "path", "url": str(FIXTURES / "stubs-package-2"), "canonical": False, "options": {"symlink": False}},
+        ]}))
+        repo = make_repository(self.root, "stubs-baseline", "v2.0.0-rc.1")
+        with mock.patch.dict(os.environ, {"COMPOSER_HOME": str(home)}):
+            replace_tree(repo, "stubs-next-major")
+            subprocess.run(
+                ["composer", "install", "--no-interaction", "--no-progress", "--working-dir", str(repo)],
+                check=True, capture_output=True,
+            )
+            work = Path(tempfile.mkdtemp(dir=self.root))
+            args = run_args(repo, work, bc_extra_classmap="fixture/host-stubs:stubs")
+            with mock.patch.object(bc, "install_roave", return_value=self.project), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                code = bc.command_run(args)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("Installing fixture/host-stubs (1.0.0)", out.getvalue())
+        self.assertIn("Installing fixture/host-stubs (2.0.0)", out.getvalue())
 
     def test_with_the_classmap_a_class_that_extends_a_stub_is_compared(self):
         code, work, out = self.run_stubs_case("fixture/host-stubs:stubs")
