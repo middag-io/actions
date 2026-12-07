@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/middag-io/actions/compare/php-library-check-v1.9.0...php-library-check-v1.10.0) (2026-12-07)
+
+
+### Features
+
+* **php-library-check:** pass allowed-imports to the purity jobs of php-library-ci ([f0661ba](https://github.com/middag-io/actions/commit/f0661baaba114ef7fba4743b971ef5a254d5bd4e))
+
 ## [1.9.0](https://github.com/middag-io/actions/compare/php-library-check-v1.8.0...php-library-check-v1.9.0) (2026-12-06)
 
 

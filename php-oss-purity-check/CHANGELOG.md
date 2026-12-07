@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/middag-io/actions/compare/php-oss-purity-check-v1.0.1...php-oss-purity-check-v1.1.0) (2026-12-07)
+
+
+### Features
+
+* **php-oss-purity-check:** allowed-imports input that narrows the importable packages to the direct ones ([467fc32](https://github.com/middag-io/actions/commit/467fc32b6306aec492054b61809ed2b259caccc3))
+
 ## [1.0.1](https://github.com/middag-io/actions/compare/php-oss-purity-check-v1.0.0...php-oss-purity-check-v1.0.1) (2026-12-06)
 
 
