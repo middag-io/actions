@@ -269,6 +269,9 @@ class PhpLibraryCiTest(unittest.TestCase):
     def test_purity_reads_the_host_namespaces_and_its_red_fixture_is_gated(self):
         purity = "\n".join(self.jobs["purity"])
         self.assertIn("allowed-namespaces: ${{ inputs.allowed-namespaces }}", purity)
+        for job in ("purity", "purity-red-fixture"):
+            with self.subTest(job=job):
+                self.assertIn("allowed-imports: ${{ inputs.allowed-imports }}", "\n".join(self.jobs[job]))
         self.assertIn("if: ${{ inputs.purity-install }}", purity)
         self.assertNotIn("secrets.", purity)
         self.assertNotIn("secrets.", "\n".join(self.jobs["purity-red-fixture"]))

@@ -127,6 +127,11 @@ on:
         type: string
         required: false
         default: ""
+      allowed-imports:
+        description: Globs of the Composer packages whose namespaces the PHP sources may import, such as "psr/log" or "vendor/*", separated by commas or new lines, as in php-oss-purity-check; it should match the direct require of composer.json. Set, the purity jobs fail a source name of a package that is not in allowed-imports, in allowed-packages and in the direct require. Never widens allowed-packages. Empty keeps every allowed package importable.
+        type: string
+        required: false
+        default: ""
       source-directories:
         description: Directories of PHP source whose imports the purity job checks, relative to path, separated by commas or new lines.
         type: string
@@ -458,6 +463,7 @@ jobs:
         with:
           path: ${{ inputs.path }}
           allowed-packages: ${{ inputs.allowed-packages }}
+          allowed-imports: ${{ inputs.allowed-imports }}
           allowed-namespaces: ${{ inputs.allowed-namespaces }}
           source-directories: ${{ inputs.source-directories }}
           dry-run: ${{ inputs.dry-run }}
@@ -486,6 +492,7 @@ jobs:
         with:
           path: ${{ inputs.purity-red-fixture }}
           allowed-packages: ${{ inputs.allowed-packages }}
+          allowed-imports: ${{ inputs.allowed-imports }}
           allowed-namespaces: ${{ inputs.allowed-namespaces }}
           source-directories: ${{ inputs.source-directories }}
           dry-run: ${{ inputs.dry-run }}
