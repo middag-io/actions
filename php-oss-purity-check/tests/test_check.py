@@ -233,6 +233,62 @@ class HostNamespaceTest(unittest.TestCase):
         self.assertIn("allowed namespaces: host\\api", buffer.getvalue())
 
 
+class AllowedImportsTest(unittest.TestCase):
+    """allowed-imports narrows what the sources may import, never the runtime lists."""
+
+    def test_without_allowed_imports_a_lock_only_package_stays_importable(self):
+        status, log = run("imports-lock-only")
+        self.assertEqual(status, 0, log)
+        self.assertIn("0 violations", log)
+
+    def test_red_a_lock_only_package_outside_allowed_imports_fails(self):
+        status, log = run("imports-lock-only", "--allowed-imports", "acme-io/framework, psr/log")
+        self.assertEqual(status, 1)
+        self.assertIn("src/Service.php:6: imports Psr\\Container\\ContainerInterface from psr/container, which is not in allowed-imports", log)
+        self.assertIn("1 violations", log)
+        self.assertNotIn("composer.lock:", log)  # psr/container stays allowed at runtime
+
+    def test_red_an_allowed_import_that_composer_json_does_not_require_fails(self):
+        status, log = run("imports-lock-only", "--allowed-imports", "acme-io/*, psr/*")
+        self.assertEqual(status, 1)
+        self.assertIn("src/Service.php:6: imports Psr\\Container\\ContainerInterface from psr/container, which composer.json does not require directly", log)
+        self.assertIn("1 violations", log)
+
+    def test_allowed_imports_never_widen_allowed_packages(self):
+        status, log = run("imports-lock-only", "--allowed-imports", "acme-io/framework, psr/log", allowed="psr/*")
+        self.assertEqual(status, 1)
+        self.assertIn("packages locks acme-io/framework", log)
+        self.assertIn("imports Acme\\Framework\\Kernel, which is not in the allowlist", log)
+
+    def test_own_core_and_host_names_stay_allowed(self):
+        status, log = run("host-api", "--allowed-imports", "psr/log", "--allowed-namespaces", "Host\\Api, host_*")
+        self.assertEqual(status, 1)
+        self.assertEqual(log.count("not in the allowlist"), 1, log)
+        self.assertIn("uses Acme\\Elsewhere\\X", log)
+
+    def test_without_a_lock_only_required_vendors_of_allowed_imports_count(self):
+        self.assertEqual(run("no-lock", "--allowed-imports", "psr/log")[0], 0)
+        status, log = run("no-lock", "--allowed-imports", "acme-io/framework")
+        self.assertEqual(status, 1)
+        self.assertIn("Psr\\Log", log)
+
+    def test_invalid_entries_are_refused(self):
+        for value in ("psr", "Vendor\\Name"):
+            with self.subTest(value=value):
+                status, log = run("clean", "--allowed-imports", value)
+                self.assertEqual(status, 1)
+                self.assertIn("input allowed-imports", log)
+
+    def test_the_plan_prints_the_allowed_imports(self):
+        for value, expected in (("", "allowed imports: every allowed package"), ("PSR/Log", "allowed imports: psr/log")):
+            with self.subTest(value=value):
+                argv = ["plan", "--workspace", str(FIXTURES / "clean"), "--allowed-packages", ALLOWED, "--allowed-imports", value, "--dry-run", "true"]
+                buffer = io.StringIO()
+                with redirect_stdout(buffer):
+                    self.assertEqual(check.main(argv), 0)
+                self.assertIn(expected, buffer.getvalue())
+
+
 class MatchTest(unittest.TestCase):
     def test_namespace_matches_a_prefix_as_itself_or_a_parent_but_not_a_longer_name(self):
         for name in ("Psr\\Log", "Psr\\Log\\LoggerInterface", "psr\\log\\x"):

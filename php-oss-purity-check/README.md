@@ -8,7 +8,7 @@ The component has no list of its own. The caller sets `allowed-packages` in `wit
 
 ## What it does
 
-1. Validates the inputs before anything else: `path` stays inside the checkout and holds a `composer.json`; `allowed-packages` is not empty and holds package names or globs; the source directories stay inside `path`. A dry run stops after printing the plan.
+1. Validates the inputs before anything else: `path` stays inside the checkout and holds a `composer.json`; `allowed-packages` is not empty and holds package names or globs, and so does `allowed-imports` when set; the source directories stay inside `path`. A dry run stops after printing the plan.
 2. Checks, and only these files (prose such as a README is never read):
    - `composer.json`: every `require` entry must match `allowed-packages`. `php`, `ext-*`, `lib-*` and `composer-*` platform entries are ignored; `require-dev` is not checked;
    - `composer.lock` (when present): every runtime `packages` entry must match, so a transitive dependency outside the allowlist fails; `packages-dev` is not checked;
@@ -16,6 +16,8 @@ The component has no list of its own. The caller sets `allowed-packages` in `wit
 3. Prints each hit as `file:line: reason` in the log, writes the same list to the job summary and fails when there is at least one hit.
 
 Not checked: the binaries that Composer scripts, `bin/` and workflows call. Telling a tool of an allowed package from a shell builtin or a system command needs a shell parser, and a heuristic is noisy on every project.
+
+Direct imports: by default every allowed package is importable, including a transitive package that only `composer.lock` holds. The runtime closure of a library is often wider than what its sources import (a framework pulls in its own dependencies), so `allowed-packages` has to list the whole closure, and the sources may then import any of it. Set `allowed-imports` to the packages the sources may import, which should match the direct `require` of `composer.json`: a name of a locked package then fails unless that package is in `allowed-imports`, in `allowed-packages` and in the direct `require`. The hit names the package and the reason (`which is not in allowed-imports`, `which composer.json does not require directly`). `allowed-packages` still checks the whole lock: `allowed-imports` never widens it. Without a `composer.lock`, only the literal vendors of `allowed-imports` entries that the direct `require` names are recognised. Empty, the behaviour above is unchanged.
 
 Host APIs: classes of the host a library adapts (a CMS, a framework) are not Composer packages, so no allowed package declares their namespace and a `use Host\Api\Thing;` or `\Host\Api\Thing` is a hit. List those namespaces in `allowed-namespaces`; each entry is a namespace or a glob (`host_*` allows `host_privacy\Provider`) and allows itself and everything below it. An entry must start with a literal name: one that opens with a wildcard (`*`, `*\Api`) is refused, because it would allow every import and turn the check off. Names without a namespace separator (`\HostClass`, `host_function()`) are global and are never checked, so a host with global classes needs no entry.
 
@@ -36,6 +38,7 @@ Nothing. The component writes no file besides the job summary and the step outpu
 | --- | --- | --- |
 | `path` | `.` | Directory of the package, relative to the checkout. |
 | `allowed-packages` | empty (fails) | Globs of the Composer vendors and packages allowed at runtime (`vendor/*`, `vendor/package`), separated by commas or new lines. |
+| `allowed-imports` | empty | Globs of the Composer packages whose namespaces the PHP sources may import (`vendor/*`, `vendor/package`), separated by commas or new lines; should match the direct `require` of `composer.json`. Set, a source name of a package fails unless that package is in `allowed-imports`, in `allowed-packages` and in the direct `require`. Empty keeps every allowed package importable. Never widens `allowed-packages`. |
 | `allowed-namespaces` | empty | Namespaces of a host API that is not a Composer package, for example the classes of a CMS or framework the library adapts: `Host\Api`, or a glob such as `host_*`, separated by commas or new lines. A name in one of them, or below it, is allowed in the PHP sources. It never widens the `composer.json` and `composer.lock` checks. |
 | `source-directories` | `src, classes` | PHP source directories, relative to `path`. A missing one is skipped. |
 | `dry-run` | `false` | Validate and print the plan only. |
@@ -78,6 +81,11 @@ jobs:
             psr/*
             symfony/*
             <vendor>/ui
+          # optional: what the sources may import, the direct require
+          allowed-imports: |
+            psr/log
+            symfony/http-foundation
+            <vendor>/ui
           # optional: namespaces of a host API that is not a Composer package
           allowed-namespaces: |
             host
@@ -91,4 +99,6 @@ A hit looks like this in the log and in the job summary:
 composer.json:8: require declares acme/dev-tools, which is not in the allowlist
 composer.lock:412: packages locks acme/licensing, which is not in the allowlist
 classes/Service.php:5: imports Acme\Core\Kernel, which is not in the allowlist (the library's own, PHP core or an allowed package)
+src/Service.php:6: imports Psr\Container\ContainerInterface from psr/container, which is not in allowed-imports
+src/Service.php:6: imports Psr\Container\ContainerInterface from psr/container, which composer.json does not require directly
 ```
