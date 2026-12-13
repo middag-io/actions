@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.1](https://github.com/middag-io/actions/compare/php-library-check-v1.12.0...php-library-check-v1.12.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **php-library-check:** ignore the psl temporary-file advisory in the roave project ([d9955a6](https://github.com/middag-io/actions/commit/d9955a65a5821a85f7a33b55764932e8b7c2f04e))
+
 ## [1.12.0](https://github.com/middag-io/actions/compare/php-library-check-v1.11.0...php-library-check-v1.12.0) (2026-12-07)
 
 
