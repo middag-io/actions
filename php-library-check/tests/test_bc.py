@@ -10,6 +10,7 @@ Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
 
 import argparse
 import io
+import json
 import os
 import re
 import shutil
@@ -497,6 +498,23 @@ class RoaveCommandTest(unittest.TestCase):
 
     def test_leaves_them_out_when_turned_off(self):
         self.assertNotIn("--install-development-dependencies", self.command(False))
+
+
+class InstallRoaveTest(unittest.TestCase):
+    """The temporary roave project: no plugins, and only the listed advisories ignored."""
+
+    def test_the_project_ignores_only_the_listed_advisories(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        completed = subprocess.CompletedProcess([], 1)
+        with mock.patch.object(bc.subprocess, "run", return_value=completed), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(bc.BcError, "failed with exit code 1"):
+                bc.install_roave(Path(root))
+        config = json.loads((Path(root) / "roave" / "composer.json").read_text(encoding="utf-8"))["config"]
+
+        self.assertIs(config["allow-plugins"], False)
+        self.assertEqual(sorted(config["audit"]["ignore"]), ["PKSA-m8t6-hj2n-hhkz"])
+        self.assertNotIn("block-insecure", config["audit"])
 
 
 class RunTest(unittest.TestCase):
