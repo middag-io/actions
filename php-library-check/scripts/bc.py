@@ -66,6 +66,15 @@ from typing import Mapping, Sequence
 # PHP 8.3, 8.4 and 8.5; later series need PHP 8.4 or newer.
 ROAVE_PACKAGE = "roave/backward-compatibility-check"
 ROAVE_CONSTRAINT = "~8.19.0"
+# Advisories that Composer would otherwise block in the temporary roave
+# project. roave 8.19 requires azjezz/psl ^4.2.1, and every 4.x release is
+# affected by this one; the fixed releases (6.4.0 and later) need PHP 8.4.
+# It concerns temporary files that other local users could read: the check
+# runs on a single-user, ephemeral runner and only reads source code.
+ROAVE_AUDIT_IGNORE = {
+    "PKSA-m8t6-hj2n-hhkz": "azjezz/psl create_temporary_file(): roave 8.19 needs psl 4.x; "
+    "the check runs on a single-user, ephemeral runner",
+}
 ROAVE_BINARY = Path("vendor") / "bin" / "roave-backward-compatibility-check"
 # Exit status of roave: 0 no break, 3 backward-incompatible changes found.
 ROAVE_EXIT_OK = 0
@@ -419,7 +428,13 @@ def install_roave(work: Path) -> Path:
     project = work / "roave"
     project.mkdir(parents=True, exist_ok=True)
     (project / "composer.json").write_text(
-        json.dumps({"name": "php-library-check/roave", "type": "project", "config": {"allow-plugins": False}}),
+        json.dumps(
+            {
+                "name": "php-library-check/roave",
+                "type": "project",
+                "config": {"allow-plugins": False, "audit": {"ignore": ROAVE_AUDIT_IGNORE}},
+            }
+        ),
         encoding="utf-8",
     )
     command = [
