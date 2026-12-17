@@ -592,6 +592,24 @@ class RunTest(unittest.TestCase):
         self.assertIn("could not run", (work / "summary.md").read_text())
         self.assertNotIn("bc-breaks", read_outputs(work / "output.txt"))
 
+    def test_a_tool_failure_still_publishes_the_mode_it_resolved(self):
+        """A caller gates on bc-mode, so a failure after the mode resolved must still say it."""
+        for tag, mode in (("v2.0.0-rc.6", "report"), ("v2.0.0", "block")):
+            with self.subTest(tag=tag):
+                code, work, _, _ = self.run_with(tag, 1, "")
+                self.assertEqual(code, 1)
+                outputs = read_outputs(work / "output.txt")
+                self.assertEqual(outputs["bc-mode"], mode)
+                self.assertEqual(outputs["bc-baseline"], tag)
+
+    def test_a_failure_before_the_mode_resolves_publishes_unknown(self):
+        """Without a tag the mode never resolves; unknown keeps a caller's gate closed."""
+        code, work, _, _ = self.run_with(None, 0, "")
+        self.assertEqual(code, 1)
+        outputs = read_outputs(work / "output.txt")
+        self.assertEqual(outputs["bc-mode"], "unknown")
+        self.assertNotIn("bc-baseline", outputs)
+
     def test_a_missing_tag_fails_the_job_in_every_mode(self):
         for mode in ("auto", "report"):
             with self.subTest(mode=mode):

@@ -61,6 +61,8 @@ Nothing. The component publishes nothing and commits nothing. `composer install`
 | `mutation-paths` | empty | Stricter thresholds for some paths: one `<glob>=<msi>` item per line, or separated by commas. The MSI of a group counts its uncovered mutants as not detected, unlike `mutation-min-covered-msi` (see "Mutation testing"). Needs `mutation: true`. |
 | `mutation-git-diff-base` | empty | Git revision that Infection diffs against, such as `origin/main`; the checkout needs it (`fetch-depth: 0`). Empty: no diff, the check says so and passes. Needs `mutation: true`. |
 | `taint` | `false` | Run the Psalm taint analysis; a taint flow fails the job (see "Taint analysis"). |
+| `coverage` | `false` | Measure the line coverage with PHPUnit and PCOV, and fail below `coverage-floor` (see "Line coverage"). |
+| `coverage-floor` | `0` | Lowest line coverage the library accepts, in percent (0 to 100, decimals allowed). `0` only reports. Needs `coverage: true` when not `0`. |
 | `dry-run` | `false` | Validate and plan only. |
 
 An empty script input skips its step; a script named by an input but missing from `composer.json` fails the job.
@@ -77,7 +79,7 @@ An empty script input skips its step; a script named by an input but missing fro
 | `tool-cache-paths` | JSON array of the tool cache paths, relative to the checkout, restored and saved or planned; `[]` without a tool cache. |
 | `bc-report` | Path of the markdown report of the `@api` BC check (also written to the job summary). Empty without `bc-check` and in a dry run. |
 | `bc-baseline` | The baseline tag that the BC check compared with. Empty without `bc-check` and in a dry run. |
-| `bc-mode` | `report` or `block`, the mode that the BC check ran in. Empty without `bc-check` and in a dry run. |
+| `bc-mode` | `report` or `block`, the mode that the BC check ran in; `unknown` when the check failed before it resolved the mode. Written before the tool runs, so a failure of the tool still says the mode. Empty without `bc-check` and in a dry run. |
 | `bc-breaks` | Number of `@api` breaking changes found. Empty without `bc-check` and in a dry run. |
 | `mutation-result` | `pass`, `fail`, `no-diff`, `no-mutants` or `error`, the result of the mutation check. `no-mutants` passes: the diff changes PHP files under the source directories but Infection generated no mutant (see "Mutation testing"). Empty without `mutation` and in a dry run. |
 | `mutation-covered-msi` | Covered MSI of the mutants of the changed lines, in percent. Empty without a covered mutant, without `mutation` and in a dry run. |
@@ -85,6 +87,11 @@ An empty script input skips its step; a script named by an input but missing fro
 | `mutation-uncovered` | Number of uncovered mutants (changed lines that no test runs): not part of the covered MSI, counted as not detected by a `mutation-paths` group. Empty without `mutation` and in a dry run. |
 | `taint-result` | `pass`, `fail` or `error`, the result of the taint analysis. Empty without `taint` and in a dry run. |
 | `taint-flows` | Number of taint flows found. Empty without `taint` and in a dry run. |
+| `coverage-result` | `pass`, `fail` or `error`, the result of the line coverage check; `error` means it measured nothing. Empty without `coverage` and in a dry run. |
+| `coverage-percent` | Line coverage, in percent without trailing zeros. Empty when nothing was measured, without `coverage` and in a dry run. |
+| `coverage-floor` | The floor the coverage was compared with, in percent. Empty when nothing was measured, without `coverage` and in a dry run. |
+| `coverage-covered` | Number of covered lines. Empty when nothing was measured, without `coverage` and in a dry run. |
+| `coverage-statements` | Number of measurable lines. Empty when nothing was measured, without `coverage` and in a dry run. |
 
 ## Variables and secrets
 
@@ -303,6 +310,31 @@ Whether this job is part of a required aggregator is the caller's choice. In rep
 
 The job that runs this step needs `contents: read` only: uploading a workflow artifact needs no extra permission.
 
+### Line coverage
+
+`coverage: true` measures how much of the library its own test suite runs, and `coverage-floor` turns that measurement into a gate: a ratchet that fails as soon as the coverage drops below the declared value.
+
+- **Tool.** The PHPUnit of the library, `vendor/bin/phpunit`, run once with `--coverage-clover`. PCOV is the coverage driver: the action sets up PHP with `coverage: pcov` whenever `coverage` or `mutation` is `true`, so Xdebug is not needed. PHPUnit finds its own configuration (`phpunit.xml`, then `phpunit.xml.dist`); the Clover report is written under `RUNNER_TEMP`, never inside the checkout.
+- **What is measured.** Lines (`statements` and `coveredstatements` of the Clover report), the project total when PHPUnit writes one, otherwise the sum of the files. The library needs a `<source>` section in its PHPUnit configuration, or PHPUnit measures nothing. A suite split over several configuration files measures only the default one here: the job runs the suite once, by design, so the floor is the value of that one run.
+- **Gate.** `coverage-floor` is a percentage from 0 to 100, decimals allowed; the job fails when the measured coverage is below it, and passes at exactly the floor. `0` only reports, so a library can publish its coverage in the job summary before it declares a floor. Raise the floor to the measured value when it goes up, and the gate keeps it there.
+- **Fails closed.** A run that measures nothing fails with `coverage-result: error`: no `vendor/bin/phpunit`, a suite that fails, a report that was not written, a report that is not well-formed Clover, a report with no line metric, and a report whose statement count is zero. A DOCTYPE or an entity declaration in the report is refused instead of expanded.
+- **Report.** The job summary gives the covered lines, the total and the percentage, and says whether it met the floor. The percentage is also a step output (`coverage-percent`).
+
+Give the measuring job `test-script: ""` so that the suite runs once, inside the coverage step, instead of once before it and once again for the report:
+
+```yaml
+      - uses: actions/checkout@<sha40> # vX.Y.Z
+        with:
+          persist-credentials: false
+      - uses: <owner>/actions/php-library-check@php-library-check-v1
+        with:
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          coverage: "true"
+          coverage-floor: "87.5"
+```
+
 ### Tool caches
 
 PHPStan, Rector and PHP-CS-Fixer keep a cache of their results and skip the files that did not change. On a fresh runner that cache is empty, so each run analyses the whole library. `tool-cache-paths` keeps it between runs. It is off by default: a caller that does not pass it gets no cache step and the same job as before.
@@ -358,11 +390,14 @@ The workflow has no folder of its own: it is versioned and released with `php-li
 | `purity-red-fixture` | `purity: true` and `purity-red-fixture` set | The same purity check on a fixture package that must fail, then `php-library-ci-check` in `red-fixture` mode: the job passes only when the check failed with violations (exactly `purity-red-fixture-violations` when that is not 0). Proves that the gate still fails. |
 | `mutation` | `mutation: true`, not a docs-only pull request | Infection on the lines that the pull request changes, against `origin/<base branch>`, on `static-checks-php` (see "Mutation testing"). On a push it reports "no diff" and passes. |
 | `taint` | `taint: true`, not a docs-only pull request | The Psalm taint analysis on `static-checks-php`; a taint flow fails it (see "Taint analysis"). |
-| `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. A report, not a gate. |
+| `coverage` | `coverage: true`, not a docs-only pull request | The line coverage of the library, measured once on `coverage-php` (default `static-checks-php`) with PCOV; below `coverage-floor` it fails (see "Line coverage"). Part of `ci-required`. |
+| `bc-report` | `bc-check: true` | The `@api` backward-compatibility report, written to the run summary of the job. Part of `ci-required` only in `block` mode. |
 | `release-tag-pending` | `release-tag-guard: true` on a `pull_request` | Fails a pull request that changes a workflow file while a release is pending. |
 | `ci-required` | always | The aggregator (`php-library-ci-check` in `gate` mode): the required check of the caller. |
 
-`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity`, `purity-red-fixture`, `mutation`, `taint` and `release-tag-pending`, and never `bc-report`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix` with `highest-full-matrix-only: true`, `purity: false`, an empty `purity-red-fixture`, no `mutation`, no `taint`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest`, `highest`, `mutation` and `taint` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it. The caller puts `ci-required` in its branch protection or ruleset, and never `bc-report` unless it decides to: the report fails the run only in `block` mode or when the tool itself fails, and `auto` blocks only once the baseline is a stable release, so a library that wants the report to stay informative leaves it out of the required checks.
+`ci-required` needs `plan`, `changes`, `checks`, `lowest`, `highest`, `purity`, `purity-red-fixture`, `mutation`, `taint`, `coverage`, `bc-report` and `release-tag-pending`. It fails when a needed job failed or was cancelled, and when a job was skipped although its input enables it. A job that an input disables (`lowest: false`, no `full-matrix` with `highest-full-matrix-only: true`, `purity: false`, an empty `purity-red-fixture`, no `mutation`, no `taint`, no `coverage`, `release-tag-guard: false` or a push) is accepted as skipped; so are `checks`, `lowest`, `highest`, `mutation`, `taint` and `coverage` on a pull request that `changes` reported as docs-only, and only then (if `changes` fails or stays empty, they count as enabled). A skipped `purity` is accepted only with `purity: false`: an empty `allowed-packages` does not skip it, they fail it.
+
+`bc-report` counts only in `block` mode: an explicit `bc-mode: block`, or `auto` once the baseline is a stable release. In `report` mode the job keeps the old behaviour, a report that never fails the required check, even when the tool itself fails; the job is still red in the run, so the failure stays visible. The mode comes from the `bc-mode` output of the job, which the check writes before it runs the tool and sets to `unknown` when it failed before resolving it, so a tool failure in `auto` mode against a stable baseline keeps the gate closed instead of opening it. The caller puts `ci-required` in its branch protection or ruleset; it needs no second required check for the coverage or the BC gate.
 
 ### The two-level matrix
 
@@ -415,6 +450,9 @@ The workflow never reads the event to choose the level: the caller sets `full-ma
 | `mutation-min-covered-msi` | `80` | Minimum covered MSI of the mutants of the changed lines, as in the action. |
 | `mutation-paths` | empty | Per-path thresholds, `<glob>=<msi>` items, gated on the MSI of all their mutants (uncovered ones included), as in the action. |
 | `taint` | `false` | Run the `taint` job. |
+| `coverage` | `false` | Run the `coverage` job. It is part of `ci-required`. |
+| `coverage-floor` | `0` | Lowest line coverage the library accepts, in percent (0 to 100, decimals allowed); below it the `coverage` job fails. `0` only reports. |
+| `coverage-php` | empty | The one PHP version that measures the coverage. Empty uses `static-checks-php`. |
 | `timeout-minutes` | `30` | Timeout of each check job. |
 | `dry-run` | `false` | Validate and plan every job only: no PHP set-up, no install, no check, no scan, no secret. |
 
@@ -434,6 +472,8 @@ Secret: `composer-auth` (optional), passed with one explicit line. Never `secret
 | `mutation-uncovered` | Number of uncovered mutants of the changed lines: not part of the covered MSI, counted as not detected by a `mutation-paths` group. Empty without `mutation` and in a dry run. |
 | `taint-result` | `pass`, `fail` or `error`. Empty without `taint` and in a dry run. |
 | `taint-flows` | Number of taint flows. Empty without `taint` and in a dry run. |
+| `coverage-result` | `pass`, `fail` or `error`. Empty without `coverage` and in a dry run. |
+| `coverage-percent` | Line coverage of the library, in percent. Empty without `coverage` and in a dry run. |
 | `release-tag-result` | `pass`, `fail` or `skip` (a dry run). Empty when the job did not run. |
 
 ### Permissions, concurrency and checkout

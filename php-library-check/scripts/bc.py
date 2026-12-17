@@ -620,10 +620,17 @@ def command_run(args: argparse.Namespace) -> int:
     work = Path(args.work_dir).resolve()
     work.mkdir(parents=True, exist_ok=True)
     report_path = work / "bc-report.md"
+    # Published before roave runs, so that a later failure of the tool still
+    # says which mode the check was in. A caller gates on this output (the
+    # php-library-ci workflow requires the bc-report job in block mode), and
+    # "unknown" below keeps that gate closed when the mode never resolved.
+    resolved_mode = "unknown"
     try:
         check_repository(repo)
         baseline = resolve_baseline(repo, options.baseline)
         mode = derive_mode(baseline, options.mode)
+        resolved_mode = mode
+        write_outputs(args.github_output, {"bc-baseline": baseline, "bc-mode": mode})
         print(f"BC baseline: {baseline}. Mode: {mode}.", flush=True)
         api = api_symbols(baseline_php_sources(repo, baseline))
         if options.extra_classmap:
@@ -638,16 +645,19 @@ def command_run(args: argparse.Namespace) -> int:
         message = f"The BC check could not run: {error}"
         report_path.write_text(f"## Backward-compatibility check (@api)\n\n{message}\n", encoding="utf-8")
         append_summary(args.summary_file, report_path.read_text(encoding="utf-8"))
-        write_outputs(args.github_output, {"bc-report": str(report_path)})
+        # bc-mode was written above when it resolved; "unknown" marks a failure
+        # before that, and a gate reads anything but "report" as required.
+        values = {"bc-report": str(report_path)}
+        if resolved_mode == "unknown":
+            values["bc-mode"] = "unknown"
+        write_outputs(args.github_output, values)
         print(f"::error::{escape_data(message)}", flush=True)
         return 1
     filtered = filter_roave_output(output, api)
     report = render_report(baseline, mode, filtered)
     report_path.write_text(report, encoding="utf-8")
     append_summary(args.summary_file, report)
-    write_outputs(args.github_output, {
-        "bc-report": str(report_path), "bc-baseline": baseline, "bc-mode": mode, "bc-breaks": str(filtered.kept),
-    })
+    write_outputs(args.github_output, {"bc-report": str(report_path), "bc-breaks": str(filtered.kept)})
     print_untrusted(report)
     if filtered.kept and mode == "block":
         print(f"::error::{filtered.kept} @api break(s) against {baseline}", flush=True)

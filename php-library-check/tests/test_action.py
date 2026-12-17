@@ -34,6 +34,9 @@ MUTATION_STEP = "Run the mutation testing on the changed lines"
 MUTATION_UPLOAD_STEP = "Upload the surviving mutants"
 TAINT_STEP = "Run the taint analysis"
 TAINT_UPLOAD_STEP = "Upload the taint analysis report"
+COVERAGE_PLAN_STEP = "Plan the line coverage check"
+COVERAGE_STEP = "Measure the line coverage"
+COVERAGE_INPUTS = ("coverage", "coverage-floor")
 MUTATION_INPUTS = ("mutation", "mutation-min-covered-msi", "mutation-paths", "mutation-git-diff-base")
 SCAN_ACTION = os.path.join(os.path.dirname(COMPONENT), "php-composer-scan", "action.yml")
 STEP_RE = re.compile(r"^    - name: (.+)$")
@@ -266,7 +269,7 @@ class ActionWiringTest(unittest.TestCase):
     def test_mutation_and_taint_inputs_are_off_by_default(self):
         with open(ACTION, encoding="utf-8") as handle:
             text = handle.read()
-        self.assertTrue({*MUTATION_INPUTS, "taint"} <= set(action_inputs(ACTION)))
+        self.assertTrue({*MUTATION_INPUTS, *COVERAGE_INPUTS, "taint"} <= set(action_inputs(ACTION)))
         self.assertRegex(text, r'  mutation:\n(?:    .*\n)*?    default: "false"')
         self.assertRegex(text, r'  taint:\n(?:    .*\n)*?    default: "false"')
         self.assertRegex(text, r'  mutation-min-covered-msi:\n(?:    .*\n)*?    default: "80"')
@@ -294,9 +297,34 @@ class ActionWiringTest(unittest.TestCase):
                     else:
                         self.assertNotIn(f"inputs.{mutation_input}", values)
 
-    def test_mutation_sets_up_pcov_and_nothing_else_changes_the_coverage(self):
+    def test_the_coverage_check_runs_only_when_asked_and_not_in_a_dry_run(self):
+        step = self.steps[COVERAGE_STEP]
+        self.assertEqual(step["id"], "coverage")
+        self.assertEqual(step["if"], "${{ inputs.dry-run != 'true' && inputs.coverage == 'true' }}")
+        # The plan step validates the inputs in a dry run too, so it has no if.
+        self.assertNotIn("if", self.steps[COVERAGE_PLAN_STEP])
+        with open(ACTION, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("scripts/coverage.py", text)
+        # The report is written outside the checkout, like the other reports.
+        self.assertIn('--work-dir="$RUNNER_TEMP/php-library-check-coverage"', text)
+
+    def test_the_coverage_inputs_reach_only_the_coverage_steps(self):
+        for name, step in self.steps.items():
+            values = " ".join([*step["env"].values(), *step["with"].values()])
+            with self.subTest(step=name):
+                for coverage_input in COVERAGE_INPUTS[1:]:
+                    if name in (COVERAGE_PLAN_STEP, COVERAGE_STEP):
+                        self.assertIn(f"inputs.{coverage_input}", values)
+                    else:
+                        self.assertNotIn(f"inputs.{coverage_input}", values)
+
+    def test_only_mutation_and_coverage_set_up_pcov(self):
+        """Both checks need a coverage driver; every other job stays on coverage none."""
         self.assertEqual(
-            self.steps[SETUP_STEP]["with"]["coverage"], "${{ inputs.mutation == 'true' && 'pcov' || 'none' }}")
+            self.steps[SETUP_STEP]["with"]["coverage"],
+            "${{ (inputs.mutation == 'true' || inputs.coverage == 'true') && 'pcov' || 'none' }}",
+        )
 
     def test_mutation_and_taint_run_only_when_asked_and_not_in_a_dry_run(self):
         for name, step_id, flag, script in (

@@ -374,6 +374,9 @@ jobs:
       mutation: true
       mutation-paths: src/*=90
       taint: true
+      coverage: true
+      coverage-floor: 40
+      coverage-php: "8.3"
       dry-run: true
 
   # Red fixtures of the mutation and taint checks of php-library-check: each
@@ -450,6 +453,104 @@ jobs:
           test-script: ""
           taint: "true"
 
+  # The coverage gate of php-library-ci, run for real on a fixture whose line
+  # coverage is known (one of two lines, that is 50 percent): the same check
+  # passes against a floor below that value and fails against one above it.
+  # continue-on-error is on the second step only.
+  # zizmor self-repository: see the jobs above.
+  dry-run-php-library-check-coverage:
+    name: dry-run-php-library-check-coverage
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.components), 'php-library-check') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      green-result: ${{ steps.green.outputs.coverage-result }}
+      green-percent: ${{ steps.green.outputs.coverage-percent }}
+      red-outcome: ${{ steps.red.outcome }}
+      red-result: ${{ steps.red.outputs.coverage-result }}
+      red-percent: ${{ steps.red.outputs.coverage-percent }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Measure the fixture against a floor below its coverage
+        id: green
+        uses: ./php-library-check # zizmor: ignore[self-repository]
+        with:
+          path: php-library-check/tests/fixtures/coverage-partial
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          coverage: "true"
+          coverage-floor: "40"
+
+      - name: Measure it again against a floor above its coverage
+        id: red
+        continue-on-error: true
+        uses: ./php-library-check # zizmor: ignore[self-repository]
+        with:
+          path: php-library-check/tests/fixtures/coverage-partial
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          coverage: "true"
+          coverage-floor: "60"
+
+  # The backward-compatibility gate of php-library-ci, run for real: the check
+  # needs the library at the top level of its own repository, so the fixture
+  # repository is built in the workspace (a stable tag v1.0.0 with the
+  # baseline tree, an @api removal at HEAD). The check must fail in block
+  # mode, and php-library-ci-check in gate mode must turn that failure into a
+  # red required check, as the workflow does. continue-on-error is on the
+  # check and on the gate, which are both meant to fail.
+  # zizmor self-repository: see the jobs above.
+  dry-run-php-library-check-red-bc:
+    name: dry-run-php-library-check-red-bc
+    needs: changes
+    if: ${{ contains(fromJSON(needs.changes.outputs.components), 'php-library-check') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.bc.outcome }}
+      mode: ${{ steps.bc.outputs.bc-mode }}
+      breaks: ${{ steps.bc.outputs.bc-breaks }}
+      gate-outcome: ${{ steps.gate.outcome }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the backward-compatibility red fixture
+        run: bash .github/scripts/make-bc-fixture.sh .bc-red-fixture
+
+      - name: Run the BC check in block mode on the fixture
+        id: bc
+        continue-on-error: true
+        uses: ./php-library-check # zizmor: ignore[self-repository]
+        with:
+          path: .bc-red-fixture
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          bc-check: "true"
+          bc-mode: block
+
+      - name: Require that the gate fails on that result
+        id: gate
+        continue-on-error: true
+        uses: ./php-library-ci-check # zizmor: ignore[self-repository]
+        with:
+          mode: gate
+          jobs: bc-report:${{ steps.bc.outcome }}:${{ steps.bc.outputs.bc-mode != 'report' }}
+
   # Red fixture of the purity-red-fixture job of php-library-ci, run for real:
   # the purity check on a fixture that requires and imports an unlisted
   # vendor (and imports an allowed host API namespace) must fail with exactly
@@ -511,6 +612,8 @@ jobs:
       - dry-run-php-library-check-red-mutation
       - dry-run-php-library-check-red-taint
       - dry-run-php-library-check-red-purity
+      - dry-run-php-library-check-coverage
+      - dry-run-php-library-check-red-bc
       - changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.components != '[]' }}
     runs-on: ubuntu-24.04
@@ -699,6 +802,49 @@ jobs:
             exit 1
           fi
 
+      # The coverage gate both ways on the same fixture: 50 percent passes a
+      # floor of 40 and fails a floor of 60. The percentage must be the same
+      # in both runs, so a drift in the fixture shows up here.
+      - name: php-library-check / Check that the coverage gate passes and fails on its floor
+        if: ${{ !cancelled() && needs.dry-run-php-library-check-coverage.result == 'success' }}
+        env:
+          GREEN_RESULT: ${{ needs.dry-run-php-library-check-coverage.outputs.green-result }}
+          GREEN_PERCENT: ${{ needs.dry-run-php-library-check-coverage.outputs.green-percent }}
+          RED_OUTCOME: ${{ needs.dry-run-php-library-check-coverage.outputs.red-outcome }}
+          RED_RESULT: ${{ needs.dry-run-php-library-check-coverage.outputs.red-result }}
+          RED_PERCENT: ${{ needs.dry-run-php-library-check-coverage.outputs.red-percent }}
+        run: |
+          echo "green: result=$GREEN_RESULT percent=$GREEN_PERCENT"
+          echo "red: outcome=$RED_OUTCOME result=$RED_RESULT percent=$RED_PERCENT"
+          if [ "$GREEN_RESULT" != pass ] || [ "$GREEN_PERCENT" != 50 ]; then
+            echo '::error::the coverage fixture must pass a floor of 40 with 50% line coverage'
+            exit 1
+          fi
+          if [ "$RED_OUTCOME" != failure ] || [ "$RED_RESULT" != fail ] || [ "$RED_PERCENT" != 50 ]; then
+            echo '::error::the coverage fixture must fail a floor of 60: expected outcome=failure, coverage-result=fail and 50%'
+            exit 1
+          fi
+
+      # The BC gate: the check fails in block mode against a stable baseline,
+      # and the gate turns that failure into a red required check.
+      - name: php-library-check / Check that the BC fixture fails the gate in block mode
+        if: ${{ !cancelled() && needs.dry-run-php-library-check-red-bc.result == 'success' }}
+        env:
+          OUTCOME: ${{ needs.dry-run-php-library-check-red-bc.outputs.outcome }}
+          MODE: ${{ needs.dry-run-php-library-check-red-bc.outputs.mode }}
+          BREAKS: ${{ needs.dry-run-php-library-check-red-bc.outputs.breaks }}
+          GATE_OUTCOME: ${{ needs.dry-run-php-library-check-red-bc.outputs.gate-outcome }}
+        run: |
+          echo "outcome=$OUTCOME bc-mode=$MODE bc-breaks=$BREAKS gate-outcome=$GATE_OUTCOME"
+          if [ "$OUTCOME" != failure ] || [ "$MODE" != block ] || ! [ "$BREAKS" -gt 0 ] 2>/dev/null; then
+            echo '::error::the BC fixture must fail: expected outcome=failure, bc-mode=block and at least one @api break'
+            exit 1
+          fi
+          if [ "$GATE_OUTCOME" != failure ]; then
+            echo '::error::the gate must fail on a failed bc-report in block mode'
+            exit 1
+          fi
+
       - name: php-library-check / Check that the purity fixture reports its two violations
         if: ${{ !cancelled() && needs.dry-run-php-library-check-red-purity.result == 'success' }}
         env:
@@ -728,6 +874,8 @@ jobs:
       - dry-run-php-library-check-red-mutation
       - dry-run-php-library-check-red-taint
       - dry-run-php-library-check-red-purity
+      - dry-run-php-library-check-coverage
+      - dry-run-php-library-check-red-bc
       - dry-run-checks
     if: ${{ always() }}
     runs-on: ubuntu-24.04

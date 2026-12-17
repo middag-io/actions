@@ -208,6 +208,25 @@ inputs:
       SARIF report is uploaded as the artifact php-library-check-taint.
     required: false
     default: "false"
+  coverage:
+    description: >-
+      Measure the line coverage of the library, true or false. Runs the
+      PHPUnit of the library (vendor/bin/phpunit) once with PCOV as the
+      coverage driver and a Clover report, publishes the percentage in the
+      job summary and in the outputs, and fails when it is below
+      coverage-floor. The gate fails closed: a missing PHPUnit, a failing
+      suite, a report that was not written and a report that measured no line
+      all fail the job.
+    required: false
+    default: "false"
+  coverage-floor:
+    description: >-
+      Lowest line coverage the library accepts, in percent from 0 to 100
+      (decimals allowed). Below it the job fails. 0 only reports the
+      percentage, so a library can publish its coverage before it declares a
+      floor. Needs coverage true when not 0.
+    required: false
+    default: "0"
   dry-run:
     description: Validate the inputs and print the planned commands only; no PHP set-up, no install, no audit, no check (true or false).
     required: false
@@ -265,6 +284,21 @@ outputs:
   taint-flows:
     description: Number of taint flows that Psalm reported; empty without taint or in a dry run.
     value: ${{ steps.taint.outputs.taint-flows }}
+  coverage-result:
+    description: pass, fail or error, the result of the line coverage check (error means it measured nothing); empty without coverage or in a dry run.
+    value: ${{ steps.coverage.outputs.coverage-result }}
+  coverage-percent:
+    description: Line coverage of the library, in percent without trailing zeros; empty when it was not measured, without coverage or in a dry run.
+    value: ${{ steps.coverage.outputs.coverage-percent }}
+  coverage-floor:
+    description: The floor the coverage was compared with, in percent; empty when it was not measured, without coverage or in a dry run.
+    value: ${{ steps.coverage.outputs.coverage-floor }}
+  coverage-covered:
+    description: Number of covered lines; empty when it was not measured, without coverage or in a dry run.
+    value: ${{ steps.coverage.outputs.coverage-covered }}
+  coverage-statements:
+    description: Number of measurable lines; empty when it was not measured, without coverage or in a dry run.
+    value: ${{ steps.coverage.outputs.coverage-statements }}
 
 runs:
   using: composite
@@ -353,6 +387,19 @@ runs:
           --dry-run="$DRY_RUN"
         python3 -I "$GITHUB_ACTION_PATH/scripts/taint.py" plan --taint="$TAINT" --dry-run="$DRY_RUN"
 
+    # Validates the coverage inputs; a dry run prints what the check would do.
+    - name: Plan the line coverage check
+      shell: bash
+      env:
+        COVERAGE: ${{ inputs.coverage }}
+        COVERAGE_FLOOR: ${{ inputs.coverage-floor }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/coverage.py" plan \
+          --coverage="$COVERAGE" \
+          --floor="$COVERAGE_FLOOR" \
+          --dry-run="$DRY_RUN"
+
     # php-composer-setup comes from the same repository and commit as this
     # action. It validates its own inputs, sets up PHP and Composer, writes
     # composer-auth to the global Composer auth.json of the runner (outside
@@ -367,7 +414,7 @@ runs:
       with:
         php-version: ${{ inputs.php-version }}
         php-extensions: ${{ inputs.php-extensions }}
-        coverage: ${{ inputs.mutation == 'true' && 'pcov' || 'none' }}
+        coverage: ${{ (inputs.mutation == 'true' || inputs.coverage == 'true') && 'pcov' || 'none' }}
         working-directory: ${{ inputs.path }}
         composer-auth: ${{ inputs.composer-auth }}
         dependency-versions: ${{ inputs.dependency-versions }}
@@ -513,3 +560,25 @@ runs:
         path: ${{ steps.taint.outputs.taint-report }}/psalm-taint.sarif
         if-no-files-found: ignore
         overwrite: true
+
+    # After the checks, like the mutation and taint checks. PHPUnit runs from
+    # the vendor directory of the library, with PCOV as the driver (set up
+    # above) and a Clover report written under RUNNER_TEMP, never inside the
+    # checkout. A caller that measures coverage in a job of its own gives that
+    # job test-script "" so that the suite runs once, here.
+    - name: Measure the line coverage
+      id: coverage
+      if: ${{ inputs.dry-run != 'true' && inputs.coverage == 'true' }}
+      shell: bash
+      env:
+        COVERAGE: ${{ inputs.coverage }}
+        COVERAGE_FLOOR: ${{ inputs.coverage-floor }}
+        LIBRARY_PATH: ${{ inputs.path }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/coverage.py" run \
+          --coverage="$COVERAGE" \
+          --floor="$COVERAGE_FLOOR" \
+          --library-dir="$GITHUB_WORKSPACE/$LIBRARY_PATH" \
+          --work-dir="$RUNNER_TEMP/php-library-check-coverage" \
+          --summary-file="$GITHUB_STEP_SUMMARY" \
+          --github-output="$GITHUB_OUTPUT"

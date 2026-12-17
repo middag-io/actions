@@ -10,14 +10,17 @@
 # inputs, the two-level matrix and a caller example.
 #
 # Required check: ci-required. It needs plan, changes, checks, lowest, highest,
-# purity, purity-red-fixture, mutation, taint and release-tag-pending, and
-# never bc-report (a report, not a gate). A job that an input disables is
-# skipped and accepted: lowest, highest, purity, purity-red-fixture, mutation
-# and taint by their inputs, and checks,
-# lowest, highest, mutation and taint on a docs-only pull request (the
-# changes job said so). Any other skipped, failed or cancelled
-# job fails ci-required. The purity job runs by default and fails when
-# allowed-packages is empty; only purity: false skips it.
+# purity, purity-red-fixture, mutation, taint, coverage, bc-report and
+# release-tag-pending. A job that an input disables is skipped and accepted:
+# lowest, highest, purity, purity-red-fixture, mutation, taint and coverage by
+# their inputs, and checks, lowest, highest, mutation, taint and coverage on a
+# docs-only pull request (the changes job said so). Any other skipped, failed
+# or cancelled job fails ci-required. The purity job runs by default and fails
+# when allowed-packages is empty; only purity: false skips it.
+#
+# bc-report counts only in block mode (an explicit bc-mode block, or auto once
+# the baseline is a stable release); in report mode it stays a report and does
+# not fail ci-required, as before.
 #
 # The composer-auth secret comes from one explicit line in the caller; it is
 # never inherited. Reference the workflow by full commit SHA with a version
@@ -217,6 +220,21 @@ on:
         type: boolean
         required: false
         default: false
+      coverage:
+        description: Run the coverage job, which measures the line coverage of the library once with PCOV and fails below coverage-floor. It is part of ci-required. Off by default.
+        type: boolean
+        required: false
+        default: false
+      coverage-floor:
+        description: Lowest line coverage the library accepts, in percent from 0 to 100 (decimals allowed); below it the coverage job fails. 0 only reports, so a library can publish its coverage before it declares a floor.
+        type: number
+        required: false
+        default: 0
+      coverage-php:
+        description: The one PHP version that measures the coverage. Empty uses static-checks-php.
+        type: string
+        required: false
+        default: ""
       timeout-minutes:
         description: Timeout of each check job, in minutes.
         type: number
@@ -262,6 +280,12 @@ on:
       taint-flows:
         description: Number of taint flows that the taint job found; empty without taint and in a dry run.
         value: ${{ jobs.taint.outputs.taint-flows }}
+      coverage-result:
+        description: pass, fail or error, the result of the coverage job; empty without coverage and in a dry run.
+        value: ${{ jobs.coverage.outputs.coverage-result }}
+      coverage-percent:
+        description: Line coverage of the library, in percent; empty without coverage and in a dry run.
+        value: ${{ jobs.coverage.outputs.coverage-percent }}
       release-tag-result:
         description: pass, fail or skip, the result of the pending-release check; empty when the job did not run.
         value: ${{ jobs.release-tag-pending.outputs.result }}
@@ -589,8 +613,50 @@ jobs:
           composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
           dry-run: ${{ inputs.dry-run }}
 
-  # A report, never a gate: ci-required does not need this job. The report is
-  # in the run summary of this job; a caller decides whether to require it.
+  # Opt-in, and part of ci-required when it runs. Measures the line coverage
+  # once, on coverage-php (static-checks-php by default), with PCOV, and
+  # fails below coverage-floor. test-script is empty so that the suite runs
+  # once here, inside the coverage measurement, and not a second time before
+  # it. Skipped on a docs-only pull request.
+  coverage:
+    name: coverage
+    if: ${{ inputs.coverage && needs.changes.outputs.docs-only != 'true' }}
+    needs: changes
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: php-library-ci-coverage-${{ github.workflow }}-${{ inputs.dry-run && github.run_id || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      coverage-result: ${{ steps.coverage.outputs.coverage-result }}
+      coverage-percent: ${{ steps.coverage.outputs.coverage-percent }}
+    steps:
+      - name: Check out the library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Measure the line coverage
+        id: coverage
+        uses: $/php-library-check
+        with:
+          path: ${{ inputs.path }}
+          php-version: ${{ inputs.coverage-php != '' && inputs.coverage-php || inputs.static-checks-php }}
+          php-extensions: ${{ inputs.php-extensions }}
+          static-checks: "false"
+          test-script: ""
+          coverage: "true"
+          coverage-floor: ${{ inputs.coverage-floor }}
+          composer-auth: ${{ !inputs.dry-run && secrets.composer-auth || '' }}
+          dry-run: ${{ inputs.dry-run }}
+
+  # Part of ci-required only in block mode: an explicit bc-mode block, or auto
+  # once the baseline is a stable release. In report mode the job stays a
+  # report, as before. The job publishes the mode it resolved before roave
+  # runs, and "unknown" when it failed before resolving it, so a failure of
+  # the tool in auto mode cannot leave the gate open.
   bc-report:
     name: bc-report
     if: ${{ inputs.bc-check }}
@@ -657,8 +723,15 @@ jobs:
           dry-run: ${{ inputs.dry-run }}
 
   # The required check of the caller. A skipped job passes only when an input
-  # disabled it, or when it is a heavy job and the changes job said docs-only;
-  # bc-report is not listed on purpose.
+  # disabled it, or when it is a heavy job and the changes job said docs-only.
+  #
+  # bc-report is required only in block mode. The gate fails a job whose
+  # result is a failure whatever its enabled flag says, so a bc-report that is
+  # not required reports "skipped" instead of its own result: in report mode
+  # the job stays a report and its failure does not fail the required check,
+  # as before. The mode comes from the job's output, which it publishes before
+  # roave runs and sets to "unknown" when it failed earlier, so anything but a
+  # resolved "report" keeps the gate closed.
   ci-required:
     name: ci-required
     if: ${{ always() }}
@@ -672,6 +745,8 @@ jobs:
       - purity-red-fixture
       - mutation
       - taint
+      - coverage
+      - bc-report
       - release-tag-pending
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
@@ -692,4 +767,6 @@ jobs:
             purity-red-fixture:${{ needs.purity-red-fixture.result }}:${{ inputs.purity && inputs.purity-red-fixture != '' }}
             mutation:${{ needs.mutation.result }}:${{ inputs.mutation && needs.changes.outputs.docs-only != 'true' }}
             taint:${{ needs.taint.result }}:${{ inputs.taint && needs.changes.outputs.docs-only != 'true' }}
+            coverage:${{ needs.coverage.result }}:${{ inputs.coverage && needs.changes.outputs.docs-only != 'true' }}
+            bc-report:${{ (inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report') && needs.bc-report.result || 'skipped' }}:${{ inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report' }}
             release-tag-pending:${{ needs.release-tag-pending.result }}:${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}

@@ -24,9 +24,12 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "php-library-ci.yml")
 COMPOSED = {"php-library-check", "php-oss-purity-check", "php-composer-setup", "github-release-tag-pending-check", "php-library-ci-check"}
 # Pure decision steps: they run in a dry run too, so they take no dry-run input.
 PURE = {"php-library-ci-check"}
-REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "purity-red-fixture", "mutation", "taint", "release-tag-pending"}
+# Required unconditionally: the gate takes the result of each of these.
+REQUIRED_JOBS = {"plan", "changes", "checks", "lowest", "highest", "purity", "purity-red-fixture", "mutation", "taint", "coverage", "release-tag-pending"}
+# Required only in block mode, so the gate line of this job is not the plain form.
+CONDITIONALLY_REQUIRED = {"bc-report"}
 # Opt-in jobs of php-library-check: each input is off by default.
-OPT_IN = {"mutation": "mutation", "taint": "taint"}
+OPT_IN = {"mutation": "mutation", "taint": "taint", "coverage": "coverage"}
 
 
 def read(path):
@@ -103,7 +106,7 @@ class PhpLibraryCiTest(unittest.TestCase):
         cls.jobs = jobs(cls.lines)
 
     def test_jobs_are_the_documented_ones(self):
-        self.assertEqual(set(self.jobs), REQUIRED_JOBS | {"bc-report", "ci-required"})
+        self.assertEqual(set(self.jobs), REQUIRED_JOBS | CONDITIONALLY_REQUIRED | {"ci-required"})
 
     def test_it_only_composes_actions_of_this_repository(self):
         for line in self.lines:
@@ -132,7 +135,7 @@ class PhpLibraryCiTest(unittest.TestCase):
                 self.assertLessEqual(set(keys), action_inputs(component), job)
                 if component not in PURE:
                     self.assertIn("dry-run", keys, job)
-        self.assertEqual(count, 14)
+        self.assertEqual(count, 15)
 
     def test_the_inputs_of_the_workflow_reach_a_job(self):
         text = "\n".join(self.lines)
@@ -141,7 +144,7 @@ class PhpLibraryCiTest(unittest.TestCase):
         for name in names:
             self.assertIn("inputs." + name, text, name)
 
-    def test_ci_required_needs_the_required_jobs_and_never_bc_report(self):
+    def test_ci_required_needs_the_required_jobs_and_bc_report(self):
         needs, in_needs = set(), False
         for line in self.jobs["ci-required"]:
             if re.match(r"^    needs:\s*$", line):
@@ -151,7 +154,7 @@ class PhpLibraryCiTest(unittest.TestCase):
                 if not match:
                     break
                 needs.add(match.group(1))
-        self.assertEqual(needs, REQUIRED_JOBS)
+        self.assertEqual(needs, REQUIRED_JOBS | CONDITIONALLY_REQUIRED)
 
     def test_every_job_asks_for_contents_read_only(self):
         self.assertIn("permissions: {}", self.lines)
@@ -171,7 +174,7 @@ class PhpLibraryCiTest(unittest.TestCase):
 
     def test_the_secret_appears_only_in_the_with_of_a_step(self):
         secret_lines = [line for line in self.lines if "secrets." in line]
-        self.assertEqual(len(secret_lines), 6)
+        self.assertEqual(len(secret_lines), 7)
         for line in secret_lines:
             self.assertEqual(
                 line.strip(),
@@ -295,9 +298,35 @@ class PhpLibraryCiTest(unittest.TestCase):
         self.assertEqual(set(gate), REQUIRED_JOBS)
         self.assertEqual(gate["plan"], "true")
         self.assertEqual(gate["changes"], "true")
-        for job in ("checks", "lowest", "highest", "purity", "purity-red-fixture", "mutation", "taint", "release-tag-pending"):
+        for job in ("checks", "lowest", "highest", "purity", "purity-red-fixture", "mutation", "taint", "coverage", "release-tag-pending"):
             condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", "\n".join(self.jobs[job]), re.M).group(1)
             self.assertEqual(gate[job], "${{ " + condition + " }}", job)
+
+    def test_the_gate_requires_bc_report_only_in_block_mode(self):
+        """Report mode keeps the old behaviour: the job may fail without failing ci-required.
+
+        The gate fails a job whose result is a failure whatever its enabled
+        flag says, so the line must report "skipped" when the job is not
+        required, and only then take its real result.
+        """
+        body = "\n".join(self.jobs["ci-required"])
+        line = re.search(r"^            bc-report:(.*)$", body, re.M).group(1)
+        required = "inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report'"
+        self.assertEqual(
+            line,
+            "${{ (" + required + ") && needs.bc-report.result || 'skipped' }}:${{ " + required + " }}",
+        )
+
+    def test_the_coverage_job_measures_once_on_its_own_php_version(self):
+        text = "\n".join(self.jobs["coverage"])
+        # The suite runs inside the coverage step, never a second time before it.
+        self.assertIn('          test-script: ""', text)
+        self.assertIn('          coverage: "true"', text)
+        self.assertIn("          coverage-floor: ${{ inputs.coverage-floor }}", text)
+        self.assertIn(
+            "          php-version: ${{ inputs.coverage-php != '' && inputs.coverage-php || inputs.static-checks-php }}",
+            text,
+        )
 
     def test_the_release_tag_guard_takes_the_release_please_file_locations(self):
         text = "\n".join(self.jobs["release-tag-pending"])
@@ -325,7 +354,10 @@ class PhpLibraryCiTest(unittest.TestCase):
             body = self.jobs[job]
             self.assertIn(f"    if: ${{{{ inputs.{name} && needs.changes.outputs.docs-only != 'true' }}}}", body, job)
             self.assertIn("    needs: changes", body, job)
-            self.assertIn("          php-version: ${{ inputs.static-checks-php }}", body, job)
+            # One PHP version: static-checks-php, or an override that falls back to it.
+            php_version = [line for line in body if line.startswith("          php-version: ")]
+            self.assertEqual(len(php_version), 1, job)
+            self.assertIn("inputs.static-checks-php", php_version[0], job)
             self.assertIn('          static-checks: "false"', body, job)
             self.assertIn('          test-script: ""', body, job)
             self.assertIn(f'          {name}: "true"', body, job)
