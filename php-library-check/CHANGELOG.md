@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.13.0](https://github.com/middag-io/actions/compare/php-library-check-v1.12.1...php-library-check-v1.13.0) (2026-12-17)
+
+
+### Features
+
+* **php-library-check:** coverage ratchet and a BC check that can fail the required check ([04dddd3](https://github.com/middag-io/actions/commit/04dddd316cc3d126aad736708075f1f7974977e8))
+* **php-library-check:** gate the CI workflow on coverage and on a blocking BC check ([129d303](https://github.com/middag-io/actions/commit/129d303b79f531c0b76c266f57ea9879eb02fd44))
+* **php-library-check:** measure the line coverage against a floor ([83eb9c1](https://github.com/middag-io/actions/commit/83eb9c144c20ca3941459808deebd00ebd9d449c))
+* **php-library-check:** publish the BC mode before the tool runs ([51aaa67](https://github.com/middag-io/actions/commit/51aaa67ba5dfae470d25469fe61aa1539b91b672))
+
 ## [1.12.1](https://github.com/middag-io/actions/compare/php-library-check-v1.12.0...php-library-check-v1.12.1) (2026-12-13)
 
 
