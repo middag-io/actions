@@ -10,7 +10,7 @@ The component carries no list of its own and no name to look for. The repository
 
 1. Validates the inputs before anything else: `path` is a directory, the allowlist file exists and holds at least one entry, each entry is one lower-case host or `*.suffix`, and each scanned path exists. A dry run stops after printing the plan.
 2. Reads every text file under `scan-paths`, whatever its kind: code, tests, fixtures, documentation, configuration and comments alike. An address that identifies a running installation is as real in a docblock as in an assignment, so nothing is read differently because of where it sits.
-3. Takes from each line the host of every URL (`scheme://host`, credentials and port dropped, an IPv6 literal unbracketed) and then the domain of every e-mail address in what is left.
+3. Takes from each line the host of every URL (`scheme://host`, credentials and port dropped, an IPv6 literal unbracketed) and then the domain of every e-mail address in what is left. A host is lower-cased and loses a trailing root dot before it is compared, so `Moodle.Example.com` and the absolute `pinned.example.` are the reserved names they look like.
 4. Prints each host that the allowlist does not hold as a GitHub annotation with the file, the line and the column, so the error lands next to the line in the diff of a pull request:
 
    ```
@@ -24,7 +24,7 @@ A host passes when the allowlist file holds it, or when one of the three built-i
 
 | Class | Allows | Input |
 | --- | --- | --- |
-| reserved | the namespaces reserved for documentation and testing (RFC 2606, RFC 6761): `example.com`, `example.net`, `example.org` and their subdomains, and anything under `.example`, `.test`, `.invalid` or `.localhost`, plus `localhost` | `allow-reserved` |
+| reserved | the namespaces reserved for documentation and testing (RFC 2606, RFC 6761): `example.com`, `example.net`, `example.org` and their subdomains, and anything under `.example`, `.test`, `.invalid` or `.localhost`, plus `localhost`; and the special-use names of RFC 6762 (`.local`) and RFC 9476 (`.alt`), which resolve only on the machine or the link that reads them | `allow-reserved` |
 | single-label | a host with no dot (`db`, `cache`, `x`): it is not a registered name | `allow-single-label` |
 | private-ip | an IP literal no public host answers on: loopback, the RFC 1918 ranges, link-local, this-host and the RFC 5737 documentation ranges | `allow-private-ip` |
 

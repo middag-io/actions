@@ -32,7 +32,10 @@ Built-in classes, each switched off with its own input:
   reserved      the namespaces reserved for documentation and testing
                 (RFC 2606 and RFC 6761): ``example.com``, ``example.net``,
                 ``example.org``, and anything under ``.example``, ``.test``,
-                ``.invalid`` or ``.localhost``, plus ``localhost`` itself;
+                ``.invalid`` or ``.localhost``, plus ``localhost`` itself, and
+                the special-use names of RFC 6762 (``.local``) and RFC 9476
+                (``.alt``), which resolve only on the machine or the link that
+                reads them;
   single-label  a host with no dot (``db``, ``smocker``, ``x``): it cannot be
                 a registered name, so it identifies nothing outside the
                 machine that reads it;
@@ -68,6 +71,10 @@ DOMAIN_TAIL = re.compile(r"\.[a-z]{2,}$")
 RESERVED_SUFFIXES = (
     ".example", ".test", ".invalid", ".localhost",
     ".example.com", ".example.net", ".example.org",
+    # Special-use names that resolve only on the machine or the link that
+    # reads them, so they name nothing on the public Internet either:
+    # RFC 6762 (.local) and RFC 9476 (.alt).
+    ".local", ".alt",
 )
 RESERVED_NAMES = ("example.com", "example.net", "example.org", "localhost")
 

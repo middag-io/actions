@@ -71,8 +71,17 @@ class BuiltInClasses(unittest.TestCase):
 
     def test_it_allows_the_reserved_namespaces_and_their_subdomains(self):
         for host in ("example.com", "example.net", "example.org", "a.example.org", "localhost",
-                     "site.test", "x.invalid", "cell.localhost", "thing.example"):
+                     "site.test", "x.invalid", "cell.localhost", "thing.example",
+                     "printer.local", "worker.alt"):
             self.assertTrue(self.allowlist.allows(host), host)
+
+    def test_case_and_a_trailing_root_dot_do_not_make_a_reserved_name_fail(self):
+        for raw in ("https://Example.com/x", "https://Moodle.Example.com/x",
+                    "https://PINNED.example./x", "https://blocked.example./x"):
+            hosts = [host for host, _ in check.hosts_in(raw)]
+            self.assertTrue(hosts, raw)
+            for host in hosts:
+                self.assertTrue(self.allowlist.allows(host), f"{raw} -> {host}")
 
     def test_it_allows_a_host_with_no_dot_and_an_address_no_public_host_answers_on(self):
         for host in ("db", "smocker", "x", "127.0.0.1", "10.0.0.5", "192.168.1.1",
