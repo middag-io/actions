@@ -13,6 +13,7 @@ updates:
       - /github-release-date-check
       - /github-release-major-check
       - /github-release-tag-pending-check
+      - /github-source-domain-check
       - /go-module-scan
       - /moodle-host-check
       - /moodle-plugin-check

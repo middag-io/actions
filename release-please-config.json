@@ -57,6 +57,12 @@
       "versioning": "default",
       "prerelease": false
     },
+    "github-source-domain-check": {
+      "component": "github-source-domain-check",
+      "changelog-path": "CHANGELOG.md",
+      "versioning": "default",
+      "prerelease": false
+    },
     "go-module-scan": {
       "component": "go-module-scan",
       "changelog-path": "CHANGELOG.md",
