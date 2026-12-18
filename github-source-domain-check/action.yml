@@ -17,6 +17,10 @@ inputs:
   allowlist-file:
     description: Allowlist file, relative to path. One host or *.suffix a line; `#` starts the reason.
     required: true
+  baseline-file:
+    description: Baseline file of the hosts the repository cannot rewrite, relative to path; JSON, each entry with path, literal and reason. Empty for none.
+    required: false
+    default: ""
   scan-paths:
     description: Files and directories to read, relative to path, one a line. Default the whole checkout.
     required: false
@@ -50,6 +54,7 @@ runs:
       env:
         CHECK_PATH: ${{ inputs.path }}
         ALLOWLIST_FILE: ${{ inputs.allowlist-file }}
+        BASELINE_FILE: ${{ inputs.baseline-file }}
         SCAN_PATHS: ${{ inputs.scan-paths }}
         EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
         ALLOW_RESERVED: ${{ inputs.allow-reserved }}
@@ -60,6 +65,7 @@ runs:
         python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" plan \
           --path="$CHECK_PATH" \
           --allowlist-file="$ALLOWLIST_FILE" \
+          --baseline-file="$BASELINE_FILE" \
           --scan-paths="$SCAN_PATHS" \
           --exclude-paths="$EXCLUDE_PATHS" \
           --allow-reserved="$ALLOW_RESERVED" \
@@ -74,6 +80,7 @@ runs:
       env:
         CHECK_PATH: ${{ inputs.path }}
         ALLOWLIST_FILE: ${{ inputs.allowlist-file }}
+        BASELINE_FILE: ${{ inputs.baseline-file }}
         SCAN_PATHS: ${{ inputs.scan-paths }}
         EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
         ALLOW_RESERVED: ${{ inputs.allow-reserved }}
@@ -83,6 +90,7 @@ runs:
         python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" run \
           --path="$CHECK_PATH" \
           --allowlist-file="$ALLOWLIST_FILE" \
+          --baseline-file="$BASELINE_FILE" \
           --scan-paths="$SCAN_PATHS" \
           --exclude-paths="$EXCLUDE_PATHS" \
           --allow-reserved="$ALLOW_RESERVED" \

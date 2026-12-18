@@ -8,6 +8,7 @@ Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
 
 import contextlib
 import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -35,13 +36,20 @@ class HostsInALine(unittest.TestCase):
     def test_it_reads_the_host_of_a_url_and_the_domain_of_an_e_mail(self):
         line = "see https://docs.example-vendor.com/a or write to head@school.example-vendor.net"
         self.assertEqual(
-            check.hosts_in(line),
+            [host for host, _ in check.hosts_in(line)],
             ["docs.example-vendor.com", "school.example-vendor.net"],
         )
 
+    def test_it_gives_the_column_the_host_starts_at_counted_from_one(self):
+        line = "url https://docs.example-vendor.com/a"
+        self.assertEqual(check.hosts_in(line), [("docs.example-vendor.com", 13)])
+
     def test_it_drops_the_port_the_credentials_and_the_brackets(self):
-        self.assertEqual(check.hosts_in("https://user:pw@Host.Example-Vendor.com:8443/x"), ["host.example-vendor.com"])
-        self.assertEqual(check.hosts_in("http://[2001:db8::1]:80/"), ["2001:db8::1"])
+        self.assertEqual(
+            [host for host, _ in check.hosts_in("https://user:pw@Host.Example-Vendor.com:8443/x")],
+            ["host.example-vendor.com"],
+        )
+        self.assertEqual([host for host, _ in check.hosts_in("http://[2001:db8::1]:80/")], ["2001:db8::1"])
 
     def test_it_does_not_read_a_host_written_without_a_scheme(self):
         self.assertEqual(check.hosts_in("the site is portal.example-vendor.com today"), [])
@@ -51,7 +59,10 @@ class HostsInALine(unittest.TestCase):
         self.assertEqual(check.hosts_in("the Moodle version is 2026111100.01"), [])
 
     def test_it_reads_a_host_inside_a_comment(self):
-        self.assertEqual(check.hosts_in(" * becomes https://portal.school.test/a"), ["portal.school.test"])
+        self.assertEqual(
+            [host for host, _ in check.hosts_in(" * becomes https://portal.school.test/a")],
+            ["portal.school.test"],
+        )
 
 
 class BuiltInClasses(unittest.TestCase):
@@ -82,9 +93,9 @@ class BuiltInClasses(unittest.TestCase):
             self.assertFalse(strict.allows(host), host)
 
     def test_the_reason_names_what_was_refused(self):
-        self.assertIn("public IP literal", self.allowlist.reason("9.9.9.9"))
-        self.assertIn("single-label host", check.Allowlist([], single_label=False).reason("db"))
-        self.assertIn("domain not in the allowlist", self.allowlist.reason("school.co"))
+        self.assertIn("public IP literal", check.Allowlist.reason("9.9.9.9"))
+        self.assertIn("single-label host", check.Allowlist.reason("db"))
+        self.assertIn("not an allowed domain", check.Allowlist.reason("school.co"))
 
 
 class TheAllowlistFile(unittest.TestCase):
@@ -117,18 +128,33 @@ class TheAllowlistFile(unittest.TestCase):
 
 
 class TheScan(unittest.TestCase):
-    def test_it_fails_on_the_file_that_names_an_installation_and_reports_file_and_line(self):
+    def test_it_fails_on_the_file_that_names_an_installation_and_annotates_the_line(self):
         code, out, err = run(
             "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist"
         )
         self.assertEqual(code, check.EXIT_FAILED)
-        self.assertIn("src/dirty.php:2: lms.school-one.net", out)
-        self.assertIn("src/dirty.php:3: portal.school-two.co", out)
-        self.assertIn("src/dirty.php:4: school-two.co", out)
-        self.assertIn("src/dirty.php:5: 9.9.9.9", out)
+        self.assertIn("::error file=src/dirty.php,line=2,col=53::lms.school-one.net is not an allowed domain.", out)
+        self.assertIn("::error file=src/dirty.php,line=3,", out)
+        self.assertIn("::error file=src/dirty.php,line=4,", out)
+        self.assertIn("9.9.9.9 is a public IP literal", out)
         self.assertNotIn("src/clean.php", out)
         self.assertNotIn("docs/guide.md", out)
         self.assertIn("4 domain(s) outside the allowlist", err)
+
+    def test_every_hit_carries_the_name_to_write_instead(self):
+        _, out, _ = run("run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist")
+        for line in out.splitlines():
+            self.assertRegex(line, r"Use (a reserved one|a documentation address):")
+
+    def test_the_plain_format_is_the_same_sentence_without_the_github_prefix(self):
+        _, out, _ = run(
+            "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist", "--format=plain"
+        )
+        self.assertIn(
+            "src/dirty.php:2: lms.school-one.net is not an allowed domain -> use a reserved one:",
+            out,
+        )
+        self.assertNotIn("::error", out)
 
     def test_build_output_is_never_read(self):
         code, out, _ = run("run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist")
@@ -172,6 +198,78 @@ class TheScan(unittest.TestCase):
         self.assertIn("allow-reserved must be true or false", err)
 
 
+class TheBaseline(unittest.TestCase):
+    PATH = FIXTURES / "basic" / ".tmp-baseline.json"
+
+    def tearDown(self):
+        self.PATH.unlink(missing_ok=True)
+
+    def write(self, payload):
+        self.PATH.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_an_entry_keyed_by_path_and_literal_takes_its_hit_away(self):
+        self.write({"entries": [
+            {"path": "src/dirty.php", "literal": "lms.school-one.net", "reason": "a digest is computed from it"},
+            {"path": "src/dirty.php", "literal": "portal.school-two.co", "reason": "published by an outside source"},
+            {"path": "src/dirty.php", "literal": "school-two.co", "reason": "published by an outside source"},
+            {"path": "src/dirty.php", "literal": "9.9.9.9", "reason": "the address the vendor documents"},
+        ]})
+        code, out, _ = run(
+            "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist",
+            "--baseline-file=.tmp-baseline.json",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("every domain in the scanned files is in the allowlist", out)
+
+    def test_an_entry_that_matches_nothing_fails_so_the_file_only_shrinks(self):
+        self.write({"entries": [{"path": "src/gone.php", "literal": "left.example-vendor.com", "reason": "x"}]})
+        code, out, _ = run(
+            "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist",
+            "--baseline-file=.tmp-baseline.json",
+        )
+        self.assertEqual(code, check.EXIT_FAILED)
+        self.assertIn("baseline entry matches nothing; remove it", out)
+
+    def test_an_entry_without_a_written_reason_is_an_input_error(self):
+        self.write({"entries": [{"path": "src/dirty.php", "literal": "school-two.co", "reason": "  "}]})
+        code, _, err = run(
+            "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist",
+            "--baseline-file=.tmp-baseline.json",
+        )
+        self.assertEqual(code, check.EXIT_INPUT)
+        self.assertIn("needs a non-empty reason", err)
+
+    def test_a_missing_or_broken_baseline_file_stops_the_run(self):
+        code, _, err = run(
+            "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist",
+            "--baseline-file=.absent.json",
+        )
+        self.assertEqual(code, check.EXIT_INPUT)
+        self.assertIn("baseline file not found", err)
+        self.PATH.write_text("{nope", encoding="utf-8")
+        code, _, err = run(
+            "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist",
+            "--baseline-file=.tmp-baseline.json",
+        )
+        self.assertEqual(code, check.EXIT_INPUT)
+        self.assertIn("not valid JSON", err)
+
+
+class TheJobSummary(unittest.TestCase):
+    def test_it_writes_a_table_of_what_failed(self):
+        summary = FIXTURES / "basic" / ".tmp-summary.md"
+        try:
+            run(
+                "run", f"--path={FIXTURES / 'basic'}", "--allowlist-file=.domain-allowlist",
+                f"--summary-file={summary}",
+            )
+            text = summary.read_text(encoding="utf-8")
+            self.assertIn("| File | Line | Found | Use instead |", text)
+            self.assertIn("| `src/dirty.php` | 2 | `lms.school-one.net` |", text)
+        finally:
+            summary.unlink(missing_ok=True)
+
+
 class ThePlan(unittest.TestCase):
     def test_it_reports_what_it_would_scan_and_scans_nothing(self):
         code, out, _ = run(
@@ -180,6 +278,7 @@ class ThePlan(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn("allowlist: .domain-allowlist (3 entries)", out)
+        self.assertIn("baseline: none (0 entries)", out)
         self.assertIn("built-in: reserved=true single-label=true private-ip=true", out)
         self.assertIn("dry run: the scan does not run", out)
         self.assertNotIn("dirty.php", out)

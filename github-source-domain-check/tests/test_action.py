@@ -18,6 +18,7 @@ TEXT = (COMPONENT / "action.yml").read_text(encoding="utf-8")
 INPUTS = (
     "path",
     "allowlist-file",
+    "baseline-file",
     "scan-paths",
     "exclude-paths",
     "allow-reserved",
@@ -28,6 +29,7 @@ INPUTS = (
 ENV_NAMES = (
     "CHECK_PATH",
     "ALLOWLIST_FILE",
+    "BASELINE_FILE",
     "SCAN_PATHS",
     "EXCLUDE_PATHS",
     "ALLOW_RESERVED",

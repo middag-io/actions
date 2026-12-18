@@ -11,7 +11,14 @@ The component carries no list of its own and no name to look for. The repository
 1. Validates the inputs before anything else: `path` is a directory, the allowlist file exists and holds at least one entry, each entry is one lower-case host or `*.suffix`, and each scanned path exists. A dry run stops after printing the plan.
 2. Reads every text file under `scan-paths`, whatever its kind: code, tests, fixtures, documentation, configuration and comments alike. An address that identifies a running installation is as real in a docblock as in an assignment, so nothing is read differently because of where it sits.
 3. Takes from each line the host of every URL (`scheme://host`, credentials and port dropped, an IPv6 literal unbracketed) and then the domain of every e-mail address in what is left.
-4. Prints each host that the allowlist does not hold as `file:line: host: reason`, writes the same list to the job summary and fails when there is at least one.
+4. Prints each host that the allowlist does not hold as a GitHub annotation with the file, the line and the column, so the error lands next to the line in the diff of a pull request:
+
+   ```
+   ::error file=tests/webhook_test.php,line=71,col=24::portal.school.net is not an allowed domain. Use a reserved one: example.org, example.com, *.test, *.invalid.
+   ```
+
+   The message carries what to write instead, not only what is wrong. With `format: plain` the same sentence comes out without the prefix GitHub reads, which is what a local hook prints: `tests/webhook_test.php:71: portal.school.net is not an allowed domain -> use a reserved one: ...`.
+5. Writes a table of the same hits to the job summary — file, line, what was found, what to use — because twenty annotations spread over a diff and the table shows the whole of it in one place. Then fails when there is at least one.
 
 A host passes when the allowlist file holds it, or when one of the three built-in classes accepts it. Each class is switched off with its own input, and each exists because its names cannot address a real installation:
 
@@ -29,6 +36,26 @@ A public IP literal is not in the third class: it addresses a real machine, whic
 - **A name inside an allowed suffix.** `anything.localhost` passes, because `.localhost` passes. A repository that writes a real name as the first label of a reserved suffix keeps it.
 - **Anything that is not a URL or an e-mail address.** An identifier, a table prefix, a project name or a person's name is not a host and is never read.
 - **Excluded paths.** Installed dependencies and build output (`.git`, `node_modules`, `vendor`, `dist`, `build`, `coverage`), the lock files of a package manager (`package-lock.json`, `composer.lock`, `yarn.lock`, `pnpm-lock.yaml`) and whatever the caller adds in `exclude-paths`. A file with no readable text, and a symbolic link, are skipped too.
+
+## The baseline file
+
+A repository that cannot rewrite a host declares it here, and the check stops failing on it. The file belongs to the repository being checked, never to this one: it names paths and literals of code that may be closed, and every entry carries its reason.
+
+```json
+{
+  "entries": [
+    {
+      "path": "tests/signature_test.php",
+      "literal": "portal.school.net",
+      "reason": "the pinned digest and signature of the body are computed from this text"
+    }
+  ]
+}
+```
+
+The key is the pair `path` + `literal`, never a line number, so an edit above the entry does not move it. The reason says why the literal cannot change — a digest or snapshot computed from it, a value an outside source publishes, an identifier coupled to something else. "Not fixed yet" is not one of them: that is what the allowlist is for, and neither is where a customer's data goes.
+
+**An entry that matches nothing fails the check.** A baseline whose entries are never re-checked only grows; this one can only shrink.
 
 ## The allowlist file
 
@@ -55,6 +82,7 @@ Nothing. The component writes no file besides the job summary.
 | --- | --- | --- |
 | `path` | `.` | Directory of the checkout to read, relative to the workspace. |
 | `allowlist-file` | required | Allowlist file, relative to `path`. |
+| `baseline-file` | empty | Baseline file of the hosts the repository cannot rewrite, relative to `path`. |
 | `scan-paths` | `.` | Files and directories to read, relative to `path`, one a line. |
 | `exclude-paths` | empty | Extra files and directories never read, one a line; a name matches at any depth. |
 | `allow-reserved` | `true` | Allow the namespaces reserved for documentation and testing. |
@@ -79,6 +107,7 @@ The caller grants `contents: read` to the calling job. The component asks for no
       - uses: <owner>/actions/github-source-domain-check@github-source-domain-check-v1
         with:
           allowlist-file: .domain-allowlist
+          baseline-file: .domain-baseline.json
           exclude-paths: |
             third-party-manifest.xml
 ```
@@ -90,7 +119,9 @@ The same check, on a checkout, without a runner:
 ```bash
 python3 -I github-source-domain-check/scripts/check.py run \
   --path=/path/to/repository \
-  --allowlist-file=.domain-allowlist
+  --allowlist-file=.domain-allowlist \
+  --format=plain
 ```
 
-It exits 0 when every host is allowed, 1 when one is not and 2 when an input is wrong.
+It exits 0 when every host is allowed, 1 when one is not and 2 when an input is wrong. `--scan-paths` takes the files to read, one a line, which is how a pre-commit hook checks only what is staged and keeps the same message as CI.
+

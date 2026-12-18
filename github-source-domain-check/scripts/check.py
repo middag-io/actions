@@ -49,8 +49,10 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -88,13 +90,43 @@ BINARY_SUFFIXES = (
 EXIT_FAILED = 1
 EXIT_INPUT = 2
 
+# The same sentence in the log, in the job summary and in a local hook: the
+# person who reads the terminal and the person who reads the pull request see
+# one message, and it says what to write instead.
+SUGGESTION = "use a reserved one: example.org, example.com, *.test, *.invalid"
+SUGGESTION_IP = "use a documentation address: 203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24"
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One host the allowlist does not hold, where it was written."""
+
+    path: str
+    line: int
+    column: int
+    host: str
+    reason: str
+
+    @property
+    def suggestion(self) -> str:
+        return SUGGESTION_IP if is_ip(self.host) else SUGGESTION
+
+    def annotation(self) -> str:
+        return (
+            f"::error file={self.path},line={self.line},col={self.column}::"
+            f"{self.host} {self.reason}. {self.suggestion[0].upper()}{self.suggestion[1:]}."
+        )
+
+    def plain(self) -> str:
+        return f"{self.path}:{self.line}: {self.host} {self.reason} -> {self.suggestion}"
+
 
 class InputError(Exception):
     """An input the caller must fix before the check can run."""
 
 
-def die(message: str) -> None:
-    print(f"::error::{message}", file=sys.stderr)
+def die(message: str, output_format: str = "github") -> None:
+    print(f"::error::{message}" if output_format == "github" else message, file=sys.stderr)
     raise SystemExit(EXIT_INPUT)
 
 
@@ -203,12 +235,13 @@ class Allowlist:
             return self.private_ip and is_private_ip(host)
         return self.single_label and "." not in host
 
-    def reason(self, host: str) -> str:
+    @staticmethod
+    def reason(host: str) -> str:
         if is_ip(host):
-            return f"{host}: public IP literal, not in the allowlist"
+            return "is a public IP literal and is not in the allowlist"
         if "." not in host:
-            return f"{host}: single-label host, not in the allowlist"
-        return f"{host}: domain not in the allowlist"
+            return "is a single-label host and is not in the allowlist"
+        return "is not an allowed domain"
 
 
 def is_host(host: str) -> bool:
@@ -221,21 +254,21 @@ def is_host(host: str) -> bool:
     return bool(is_ip(host) or DOMAIN_TAIL.search(host))
 
 
-def hosts_in(line: str) -> list[str]:
-    """Every host of the line: the hosts of its URLs, then the domains of the
-    e-mail addresses in what is left. A URL is blanked before the e-mail
-    pattern runs, so the credentials of ``scheme://user:password@host`` are
-    not read a second time as an address."""
-    found = []
-    rest = []
-    end = 0
+def hosts_in(line: str) -> list[tuple[str, int]]:
+    """Every host of the line with the column it starts at, counted from one:
+    the hosts of its URLs, then the domains of the e-mail addresses in what is
+    left. A URL is blanked before the e-mail pattern runs, so the credentials
+    of ``scheme://user:password@host`` are not read a second time as an
+    address."""
+    found: list[tuple[str, int]] = []
+    blanked = list(line)
     for match in URL_HOST.finditer(line):
-        found.append(match.group(1))
-        rest.append(line[end:match.start()])
-        end = match.end()
-    rest.append(line[end:])
-    found += [match.group(1) for match in EMAIL_DOMAIN.finditer(" ".join(rest))]
-    return [host for host in (normalise(raw) for raw in found) if is_host(host)]
+        found.append((match.group(1), match.start(1) + 1))
+        for index in range(match.start(), match.end()):
+            blanked[index] = " "
+    for match in EMAIL_DOMAIN.finditer("".join(blanked)):
+        found.append((match.group(1), match.start(1) + 1))
+    return [(host, column) for host, column in ((normalise(raw), col) for raw, col in found) if is_host(host)]
 
 
 def excluded(relative: Path, excludes: Sequence[str]) -> bool:
@@ -261,8 +294,8 @@ def files_under(root: Path, paths: Sequence[str], excludes: Sequence[str]) -> It
             yield candidate
 
 
-def scan(root: Path, paths: Sequence[str], excludes: Sequence[str], allowlist: Allowlist) -> list[str]:
-    hits: list[str] = []
+def scan(root: Path, paths: Sequence[str], excludes: Sequence[str], allowlist: Allowlist) -> list[Hit]:
+    hits: list[Hit] = []
     for path in files_under(root, paths, excludes):
         try:
             text = path.read_text(encoding="utf-8")
@@ -270,24 +303,81 @@ def scan(root: Path, paths: Sequence[str], excludes: Sequence[str], allowlist: A
             continue
         relative = path.relative_to(root).as_posix()
         for number, line in enumerate(text.splitlines(), 1):
-            for host in hosts_in(line):
+            for host, column in hosts_in(line):
                 if not allowlist.allows(host):
-                    hits.append(f"{relative}:{number}: {allowlist.reason(host)}")
+                    hits.append(Hit(relative, number, column, host, Allowlist.reason(host)))
     return hits
 
 
-def write_summary(path: str, hits: Sequence[str]) -> None:
-    """Appends the result to the job summary file, when the caller gave one."""
+def read_baseline(path: Path) -> list[dict[str, str]]:
+    """Reads the baseline file: the hosts a repository cannot rewrite.
+
+    JSON, one object per entry, each with ``path``, ``literal`` and ``reason``.
+    The key is the pair path + literal, never a line number, so an edit above
+    it does not move the entry. The reason says why the literal cannot change
+    — a digest or a snapshot computed from it, a value an outside source
+    publishes, an identifier coupled to something else — and "not fixed yet"
+    is not one of them.
+    """
+    if not path.is_file():
+        raise InputError(f"baseline file not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise InputError(f"{path}: not valid JSON: {error}") from error
+    entries = data.get("entries") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        raise InputError(f"{path}: expected a list of entries, or an object with \"entries\"")
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            raise InputError(f"{path}: entry {number} is not an object")
+        for key in ("path", "literal", "reason"):
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                raise InputError(f"{path}: entry {number} needs a non-empty {key}")
+    return entries
+
+
+def apply_baseline(hits: Sequence[Hit], entries: Sequence[dict[str, str]]) -> tuple[list[Hit], list[str]]:
+    """Removes the hits the baseline holds and reports the entries that match
+    nothing. A baseline that keeps an entry whose literal has left the code is
+    a baseline that only grows, so a stale entry fails the check."""
+    keys = {(entry["path"], entry["literal"]) for entry in entries}
+    matched = {(hit.path, hit.host) for hit in hits} & keys
+    remaining = [hit for hit in hits if (hit.path, hit.host) not in keys]
+    stale = [
+        f"{entry['path']}: {entry['literal']}: baseline entry matches nothing; remove it"
+        for entry in entries
+        if (entry["path"], entry["literal"]) not in matched
+    ]
+    return remaining, stale
+
+
+def write_summary(path: str, hits: Sequence[Hit], stale: Sequence[str]) -> None:
+    """Appends the result to the job summary file, when the caller gave one.
+
+    Twenty inline annotations spread over a diff; the table is what shows the
+    whole of it in one place."""
     if not path:
         return
     lines = ["## Source domain check", ""]
     if hits:
         lines.append(f"{len(hits)} domain(s) outside the allowlist:")
         lines.append("")
-        lines += [f"- `{hit}`" for hit in hits]
+        lines.append("| File | Line | Found | Use instead |")
+        lines.append("| --- | --- | --- | --- |")
+        lines += [f"| `{h.path}` | {h.line} | `{h.host}` | {h.suggestion} |" for h in hits]
         lines.append("")
-        lines.append("Add the domain to the allowlist file with its reason, or use a reserved name.")
-    else:
+        lines.append(
+            "A domain the product really has to name goes in the allowlist file, with its "
+            "reason. One that cannot be rewritten at all goes in the baseline file, with the "
+            "reason it cannot."
+        )
+    if stale:
+        lines.append("")
+        lines.append(f"{len(stale)} baseline entry/entries match nothing any more:")
+        lines.append("")
+        lines += [f"- `{entry}`" for entry in stale]
+    if not hits and not stale:
         lines.append("Every domain in the scanned files is in the allowlist.")
     with open(path, "a", encoding="utf-8") as summary:
         summary.write("\n".join(lines) + "\n")
@@ -298,42 +388,46 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("command", choices=("plan", "run"))
     parser.add_argument("--path", default=".")
     parser.add_argument("--allowlist-file", required=True)
+    parser.add_argument("--baseline-file", default="")
     parser.add_argument("--scan-paths", default=".")
     parser.add_argument("--exclude-paths", default="")
     parser.add_argument("--allow-reserved", default="true")
     parser.add_argument("--allow-single-label", default="true")
     parser.add_argument("--allow-private-ip", default="true")
     parser.add_argument("--summary-file", default="")
+    parser.add_argument("--format", choices=("github", "plain"), default="github")
     parser.add_argument("--dry-run", default="false")
     return parser.parse_args(argv)
 
 
-def build(options: argparse.Namespace) -> tuple[Path, list[str], list[str], Allowlist]:
+def build(options: argparse.Namespace):
     root = Path(options.path).resolve()
     if not root.is_dir():
         raise InputError(f"path is not a directory: {options.path}")
     scan_paths = split_lines(options.scan_paths) or ["."]
     excludes = list(DEFAULT_EXCLUDES) + split_lines(options.exclude_paths)
     entries = read_allowlist(root / options.allowlist_file)
+    baseline = read_baseline(root / options.baseline_file) if options.baseline_file else []
     allowlist = Allowlist(
         entries,
         reserved=boolean("allow-reserved", options.allow_reserved),
         single_label=boolean("allow-single-label", options.allow_single_label),
         private_ip=boolean("allow-private-ip", options.allow_private_ip),
     )
-    return root, scan_paths, excludes, allowlist
+    return root, scan_paths, excludes, allowlist, baseline
 
 
 def main(argv: Sequence[str]) -> int:
     options = parse(argv)
     try:
-        root, scan_paths, excludes, allowlist = build(options)
+        root, scan_paths, excludes, allowlist, baseline = build(options)
     except InputError as error:
-        die(str(error))
+        die(str(error), options.format)
         return EXIT_INPUT
 
     if options.command == "plan":
         print(f"allowlist: {options.allowlist_file} ({len(allowlist.names) + len(allowlist.suffixes)} entries)")
+        print(f"baseline: {options.baseline_file or 'none'} ({len(baseline)} entries)")
         print(f"scan: {' '.join(scan_paths)}")
         print(f"exclude: {' '.join(excludes)}")
         print(
@@ -349,14 +443,21 @@ def main(argv: Sequence[str]) -> int:
     try:
         hits = scan(root, scan_paths, excludes, allowlist)
     except InputError as error:
-        die(str(error))
+        die(str(error), options.format)
         return EXIT_INPUT
 
+    hits, stale = apply_baseline(hits, baseline)
     for hit in hits:
-        print(f"::error::{hit}")
-    write_summary(options.summary_file, hits)
-    if hits:
-        print(f"{len(hits)} domain(s) outside the allowlist", file=sys.stderr)
+        print(hit.annotation() if options.format == "github" else hit.plain())
+    for entry in stale:
+        print(f"::error::{entry}" if options.format == "github" else entry)
+    write_summary(options.summary_file, hits, stale)
+
+    if hits or stale:
+        print(
+            f"{len(hits)} domain(s) outside the allowlist, {len(stale)} stale baseline entry/entries",
+            file=sys.stderr,
+        )
         return EXIT_FAILED
     print("every domain in the scanned files is in the allowlist")
     return 0
