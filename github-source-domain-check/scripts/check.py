@@ -59,14 +59,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-# scheme://[user[:password]@]host[:port]
-URL_HOST = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*)://(?:[^/\s'\"`<>@]*@)?([A-Za-z0-9._~%\[\]:-]+)")
-EMAIL_DOMAIN = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
-# A name ends in a letters-only label of two or more: that is what a domain
-# looks like. It keeps out what the two patterns above also match and no one
-# can reach: a scoped package with its version (``@scope/name@1.2.3``) and a
-# dotted number.
-DOMAIN_TAIL = re.compile(r"\.[a-z]{2,}$")
+# scheme://[user[:password]@]host[:port]. The slashes may be JSON-escaped
+# (``https:\/\/host``, what PHP's json_encode writes by default). The host is
+# the whole run of host characters, non-ASCII letters and ``_`` included, so
+# an IDN or a malformed name is read whole and never cut down to a prefix
+# that looks like a single label. The credentials never span a ``/``, ``?``
+# or ``#``: ``https://host?to=a@example.org`` is read as ``host``.
+URL_HOST = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*):(?:\\?/){2}(?:[^/?#\\\s'\"`<>@]*@)?([\w.~%\[\]:-]+)")
+EMAIL_DOMAIN = re.compile(r"[A-Za-z0-9._%+-]+@([\w-]+(?:\.[\w-]+)+)")
+# A name ends in a top-level label of two or more letters, or an IDNA one
+# (``xn--...``): that is what a domain looks like. It keeps out what the two
+# patterns above also match and no one can reach: a scoped package with its
+# version (``@scope/name@1.2.3``) and a dotted number.
+DOMAIN_TAIL = re.compile(r"\.(?:[^\W\d_]{2,}|xn--[a-z0-9-]+)$")
+# The start of the domain of an e-mail-shaped asset name: ``icon@2x.png``,
+# ``logo@1.5x.webp``. A retina variant, not an address.
+RETINA_LABEL = re.compile(r"^\d+(?:\.\d+)?x\.")
 
 RESERVED_SUFFIXES = (
     ".example", ".test", ".invalid", ".localhost",
@@ -80,11 +88,16 @@ RESERVED_NAMES = ("example.com", "example.net", "example.org", "localhost")
 
 # Paths a source scan never reads: installed dependencies, build output and
 # the lock files a package manager writes are not the repository's own text.
-# An entry matches a directory or a file of that name at any depth.
+# ``.git`` and the lock files match at any depth. The dependency and build
+# folders match only beside a package manifest (composer.json or
+# package.json), where a package manager or a build writes them: a fixture
+# folder that happens to be called ``vendor`` or ``dist`` is still read.
 DEFAULT_EXCLUDES = (
-    ".git", "node_modules", "vendor", "dist", "build", "coverage",
+    ".git",
     "package-lock.json", "composer.lock", "yarn.lock", "pnpm-lock.yaml",
 )
+MANIFEST_EXCLUDES = ("node_modules", "vendor", "dist", "build", "coverage")
+MANIFESTS = ("composer.json", "package.json")
 
 # Suffixes of files that hold no readable source.
 BINARY_SUFFIXES = (
@@ -159,13 +172,18 @@ def read_allowlist(path: Path) -> list[str]:
         raise InputError(f"allowlist file not found: {path}")
     entries: list[str] = []
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = raw.split("#", 1)[0].strip()
+        line, _, reason = raw.partition("#")
+        line = line.strip()
         if not line:
             continue
         if line.lower() != line:
             raise InputError(f"{path}:{number}: allowlist entry must be lower case: {line}")
         if " " in line:
             raise InputError(f"{path}:{number}: allowlist entry must be one host or *.suffix: {line}")
+        if line.startswith("*.") and "." not in line[2:]:
+            raise InputError(f"{path}:{number}: a suffix entry must name a domain, not a top-level one: {line}")
+        if not reason.strip():
+            raise InputError(f"{path}:{number}: allowlist entry needs its reason after a #: {line}")
         entries.append(line)
     if not entries:
         raise InputError(f"{path}: allowlist file holds no entry")
@@ -174,12 +192,19 @@ def read_allowlist(path: Path) -> list[str]:
 
 def normalise(host: str) -> str:
     """Lower-cases a host and drops the port, the brackets of an IPv6 literal
-    and a trailing root dot. Returns an empty string for what is left over."""
+    and a trailing root dot; an internationalised name becomes its IDNA form,
+    the one the allowlist holds. Returns an empty string for what is left
+    over."""
     host = host.strip().lower().rstrip(".")
     if host.startswith("["):
         host = host.partition("]")[0][1:]
     elif host.count(":") == 1:
         host = host.partition(":")[0]
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass  # read as written: a name that is not valid IDNA still fails
     return host
 
 
@@ -274,14 +299,26 @@ def hosts_in(line: str) -> list[tuple[str, int]]:
         for index in range(match.start(), match.end()):
             blanked[index] = " "
     for match in EMAIL_DOMAIN.finditer("".join(blanked)):
+        if RETINA_LABEL.match(match.group(1)):
+            continue
         found.append((match.group(1), match.start(1) + 1))
     return [(host, column) for host, column in ((normalise(raw), col) for raw, col in found) if is_host(host)]
 
 
-def excluded(relative: Path, excludes: Sequence[str]) -> bool:
+def excluded(relative: Path, excludes: Sequence[str], root: Path | None = None) -> bool:
     parts = relative.parts
     text = relative.as_posix()
-    return any(entry in parts or text == entry or text.startswith(f"{entry}/") for entry in excludes)
+    if any(entry in parts or text == entry or text.startswith(f"{entry}/") for entry in excludes):
+        return True
+    if root is None:
+        return False
+    # A dependency or build folder, only where a package manager writes one.
+    for depth, part in enumerate(parts[:-1]):
+        if part in MANIFEST_EXCLUDES:
+            parent = root.joinpath(*parts[:depth])
+            if any((parent / manifest).is_file() for manifest in MANIFESTS):
+                return True
+    return False
 
 
 def files_under(root: Path, paths: Sequence[str], excludes: Sequence[str]) -> Iterable[Path]:
@@ -289,26 +326,42 @@ def files_under(root: Path, paths: Sequence[str], excludes: Sequence[str]) -> It
         start = (root / entry).resolve()
         if not start.exists():
             raise InputError(f"path to scan not found: {entry}")
+        if start != root and root not in start.parents:
+            raise InputError(f"path to scan is outside the repository: {entry}")
         candidates = [start] if start.is_file() else sorted(start.rglob("*"))
         for candidate in candidates:
             if not candidate.is_file() or candidate.is_symlink():
                 continue
             relative = candidate.relative_to(root)
-            if excluded(relative, excludes):
+            if excluded(relative, excludes, root):
                 continue
             if candidate.suffix.lower() in BINARY_SUFFIXES:
                 continue
             yield candidate
 
 
-def scan(root: Path, paths: Sequence[str], excludes: Sequence[str], allowlist: Allowlist) -> list[Hit]:
+def scan(
+    root: Path, paths: Sequence[str], excludes: Sequence[str], allowlist: Allowlist,
+    scanned: set[str] | None = None,
+) -> list[Hit]:
+    """Every host outside the allowlist. ``scanned``, when given, receives the
+    path of every file read, so a baseline judges only what this run saw."""
     hits: list[Hit] = []
     for path in files_under(root, paths, excludes):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            data = path.read_bytes()
+        except OSError as error:
+            print(f"warning: {path.relative_to(root).as_posix()}: not read: {error}", file=sys.stderr)
             continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            # Latin-1 maps every byte, so a legacy fixture is still read: the
+            # hosts the patterns look for are ASCII in either encoding.
+            text = data.decode("latin-1")
         relative = path.relative_to(root).as_posix()
+        if scanned is not None:
+            scanned.add(relative)
         for number, line in enumerate(text.splitlines(), 1):
             for host, column in hosts_in(line):
                 if not allowlist.allows(host):
@@ -344,10 +397,14 @@ def read_baseline(path: Path) -> list[dict[str, str]]:
     return entries
 
 
-def apply_baseline(hits: Sequence[Hit], entries: Sequence[dict[str, str]]) -> tuple[list[Hit], list[str]]:
+def apply_baseline(
+    hits: Sequence[Hit], entries: Sequence[dict[str, str]], scanned: set[str] | None = None,
+) -> tuple[list[Hit], list[str]]:
     """Removes the hits the baseline holds and reports the entries that match
     nothing. A baseline that keeps an entry whose literal has left the code is
-    a baseline that only grows, so a stale entry fails the check."""
+    a baseline that only grows, so a stale entry fails the check. An entry for
+    a file this run did not read (a hook that scans only the staged files) is
+    not judged: ``scanned`` holds the paths to judge, None means all of them."""
     keys = {(entry["path"], entry["literal"]) for entry in entries}
     matched = {(hit.path, hit.host) for hit in hits} & keys
     remaining = [hit for hit in hits if (hit.path, hit.host) not in keys]
@@ -355,6 +412,7 @@ def apply_baseline(hits: Sequence[Hit], entries: Sequence[dict[str, str]]) -> tu
         f"{entry['path']}: {entry['literal']}: baseline entry matches nothing; remove it"
         for entry in entries
         if (entry["path"], entry["literal"]) not in matched
+        and (scanned is None or entry["path"] in scanned)
     ]
     return remaining, stale
 
@@ -436,7 +494,7 @@ def main(argv: Sequence[str]) -> int:
         print(f"allowlist: {options.allowlist_file} ({len(allowlist.names) + len(allowlist.suffixes)} entries)")
         print(f"baseline: {options.baseline_file or 'none'} ({len(baseline)} entries)")
         print(f"scan: {' '.join(scan_paths)}")
-        print(f"exclude: {' '.join(excludes)}")
+        print(f"exclude: {' '.join(excludes)} ({' '.join(MANIFEST_EXCLUDES)} beside a package manifest)")
         print(
             "built-in: "
             f"reserved={str(allowlist.reserved).lower()} "
@@ -447,13 +505,17 @@ def main(argv: Sequence[str]) -> int:
             print("dry run: the scan does not run")
         return 0
 
+    scanned: set[str] = set()
     try:
-        hits = scan(root, scan_paths, excludes, allowlist)
+        hits = scan(root, scan_paths, excludes, allowlist, scanned)
     except InputError as error:
         die(str(error), options.format)
         return EXIT_INPUT
 
-    hits, stale = apply_baseline(hits, baseline)
+    # A baseline entry is judged when this run read its file, or when the
+    # file is gone: an entry for a deleted file is stale in any scan.
+    judged = scanned | {entry["path"] for entry in baseline if not (root / entry["path"]).is_file()}
+    hits, stale = apply_baseline(hits, baseline, judged)
     for hit in hits:
         print(hit.annotation() if options.format == "github" else hit.plain())
     for entry in stale:

@@ -8,9 +8,9 @@ The component carries no list of its own and no name to look for. The repository
 
 ## What it does
 
-1. Validates the inputs before anything else: `path` is a directory, the allowlist file exists and holds at least one entry, each entry is one lower-case host or `*.suffix`, and each scanned path exists. A dry run stops after printing the plan.
+1. Validates the inputs before anything else: `path` is a directory, the allowlist file exists and holds at least one entry, each entry is one lower-case host or `*.suffix` of a domain (never a whole top-level domain such as `*.com`) followed by its reason after a `#`, and each scanned path exists inside `path`. A dry run stops after printing the plan.
 2. Reads every text file under `scan-paths`, whatever its kind: code, tests, fixtures, documentation, configuration and comments alike. An address that identifies a running installation is as real in a docblock as in an assignment, so nothing is read differently because of where it sits.
-3. Takes from each line the host of every URL (`scheme://host`, credentials and port dropped, an IPv6 literal unbracketed) and then the domain of every e-mail address in what is left. A host is lower-cased and loses a trailing root dot before it is compared, so `Moodle.Example.com` and the absolute `pinned.example.` are the reserved names they look like.
+3. Takes from each line the host of every URL (`scheme://host`, also with JSON-escaped slashes as in `https:\/\/host`; credentials and port dropped, an IPv6 literal unbracketed) and then the domain of every e-mail address in what is left, except a retina asset name such as `icon@2x.png`. A host is lower-cased, loses a trailing root dot and an internationalised name becomes its IDNA form (`xn--...`) before it is compared, so `Moodle.Example.com` and the absolute `pinned.example.` are the reserved names they look like.
 4. Prints each host that the allowlist does not hold as a GitHub annotation with the file, the line and the column, so the error lands next to the line in the diff of a pull request:
 
    ```
@@ -35,7 +35,7 @@ A public IP literal is not in the third class: it addresses a real machine, whic
 - **A host written without a scheme.** `portal.school.example` in prose is not read: a hostname and an ordinary dotted word cannot be told apart without guessing, and the guess costs more false hits than the rule is worth.
 - **A name inside an allowed suffix.** `anything.localhost` passes, because `.localhost` passes. A repository that writes a real name as the first label of a reserved suffix keeps it.
 - **Anything that is not a URL or an e-mail address.** An identifier, a table prefix, a project name or a person's name is not a host and is never read.
-- **Excluded paths.** Installed dependencies and build output (`.git`, `node_modules`, `vendor`, `dist`, `build`, `coverage`), the lock files of a package manager (`package-lock.json`, `composer.lock`, `yarn.lock`, `pnpm-lock.yaml`) and whatever the caller adds in `exclude-paths`. A file with no readable text, and a symbolic link, are skipped too.
+- **Excluded paths.** `.git` and the lock files of a package manager (`package-lock.json`, `composer.lock`, `yarn.lock`, `pnpm-lock.yaml`) at any depth; installed dependencies and build output (`node_modules`, `vendor`, `dist`, `build`, `coverage`) only beside a `composer.json` or `package.json`, so a fixture folder of that name is still read; and whatever the caller adds in `exclude-paths`. A binary file and a symbolic link are skipped too. A text file that is not UTF-8 is read as Latin-1, never skipped.
 
 ## The baseline file
 
@@ -59,7 +59,7 @@ The key is the pair `path` + `literal`, never a line number, so an edit above th
 
 ## The allowlist file
 
-The file lives in the repository being checked, and the caller names it in `allowlist-file`. One entry a line, lower case; `#` starts the reason, which the file keeps next to the entry so that the next change knows why it is there.
+The file lives in the repository being checked, and the caller names it in `allowlist-file`. One entry a line, lower case; `#` starts the reason, which every entry must have, so that the next change knows why it is there.
 
 ```
 # Domains this repository may name.
@@ -68,7 +68,7 @@ docs.vendor-one.com     # the documentation of a dependency
 198.51.100.9            # an address a guard test needs outside the private ranges
 ```
 
-`*.suffix` covers the subdomains of a name, not the name itself. The entries of the built-in classes are never written here: a new example uses a reserved name instead.
+`*.suffix` covers the subdomains of a name, not the name itself, and must name a domain: `*.com` is refused. The entries of the built-in classes are never written here: a new example uses a reserved name instead.
 
 Adding a domain is one line with its reason. Each dependency that brings a new domain asks for that line: this is the running cost of a check that works by allowlist, and it is the price of the check never naming what it keeps out.
 

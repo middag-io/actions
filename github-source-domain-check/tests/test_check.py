@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -63,6 +64,33 @@ class HostsInALine(unittest.TestCase):
             [host for host, _ in check.hosts_in(" * becomes https://portal.school.test/a")],
             ["portal.school.test"],
         )
+
+
+class HostsTheReviewFound(unittest.TestCase):
+    """Forms of a host that used to pass unread."""
+
+    def hosts(self, line):
+        return [host for host, _ in check.hosts_in(line)]
+
+    def test_it_reads_a_url_whose_slashes_are_json_escaped(self):
+        self.assertEqual(self.hosts('{"url":"https:\\/\\/portal.example-vendor.net\\/x"}'), ["portal.example-vendor.net"])
+
+    def test_it_reads_an_idn_whole_and_in_its_idna_form(self):
+        self.assertEqual(self.hosts("https://münchen.example-vendor.de/"), ["xn--mnchen-3ya.example-vendor.de"])
+        self.assertEqual(self.hosts("write to a@münchen-vendor.de"), ["münchen-vendor.de".encode("idna").decode()])
+        self.assertEqual(self.hosts("https://x.xn--p1ai/"), ["x.xn--p1ai"])
+
+    def test_an_underscore_does_not_cut_the_host_down_to_a_single_label(self):
+        self.assertEqual(self.hosts("https://my_app.example-vendor.net/"), ["my_app.example-vendor.net"])
+
+    def test_a_query_after_the_host_is_not_read_as_its_credentials(self):
+        self.assertEqual(
+            self.hosts("https://portal.example-vendor.net?email=a@example.org"),
+            ["portal.example-vendor.net", "example.org"],
+        )
+
+    def test_a_retina_asset_name_is_not_an_e_mail(self):
+        self.assertEqual(self.hosts("background: url(icon@2x.png), url(logo@1.5x.webp)"), [])
 
 
 class BuiltInClasses(unittest.TestCase):
@@ -134,6 +162,78 @@ class TheAllowlistFile(unittest.TestCase):
                 check.read_allowlist(path)
         finally:
             path.unlink(missing_ok=True)
+
+
+class TheAllowlistRules(unittest.TestCase):
+    def read(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / ".domain-allowlist"
+            path.write_text(text, encoding="utf-8")
+            return check.read_allowlist(path)
+
+    def test_a_suffix_entry_of_a_whole_top_level_domain_is_an_input_error(self):
+        with self.assertRaisesRegex(check.InputError, "not a top-level one"):
+            self.read("*.com  # every .com\n")
+
+    def test_an_entry_without_its_reason_is_an_input_error(self):
+        with self.assertRaisesRegex(check.InputError, "needs its reason"):
+            self.read("docs.vendor-one.com\n")
+        with self.assertRaisesRegex(check.InputError, "needs its reason"):
+            self.read("docs.vendor-one.com   #   \n")
+
+
+class TheScanReadsWhatItUsedToSkip(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        (self.root / ".domain-allowlist").write_text("docs.vendor-one.com  # a dependency\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def put(self, relative, data):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def scan(self, *extra):
+        return run("run", f"--path={self.root}", "--allowlist-file=.domain-allowlist", "--format=plain", *extra)
+
+    def test_a_file_that_is_not_utf_8_is_still_read(self):
+        self.put("tests/fixture.csv", "nome;email\nJosé;jose@portal.example-vendor.net\n".encode("latin-1"))
+        code, out, _ = self.scan()
+        self.assertEqual(code, check.EXIT_FAILED)
+        self.assertIn("tests/fixture.csv:2: portal.example-vendor.net", out)
+
+    def test_a_fixture_folder_called_vendor_or_dist_is_read(self):
+        self.put("tests/fixtures/vendor/a.php", b"<?php // head@portal.example-vendor.net\n")
+        self.put("tests/fixtures/dist/b.js", b"// https://lms.example-vendor.net/\n")
+        code, out, _ = self.scan()
+        self.assertEqual(code, check.EXIT_FAILED)
+        self.assertIn("tests/fixtures/vendor/a.php", out)
+        self.assertIn("tests/fixtures/dist/b.js", out)
+
+    def test_a_dependency_folder_beside_a_manifest_is_not_read(self):
+        self.put("composer.json", b"{}")
+        self.put("vendor/pkg/a.php", b"<?php // https://lms.example-vendor.net/\n")
+        self.put("packages/ui/package.json", b"{}")
+        self.put("packages/ui/node_modules/x/i.js", b"// https://lms.example-vendor.net/\n")
+        code, out, _ = self.scan()
+        self.assertEqual(code, 0, out)
+
+    def test_a_baseline_entry_of_a_file_the_run_did_not_read_is_not_stale(self):
+        self.put("src/a.php", b"<?php // https://lms.example-vendor.net/\n")
+        self.put("src/b.php", b"<?php // nothing here\n")
+        self.put(".baseline.json", json.dumps({"entries": [
+            {"path": "src/a.php", "literal": "lms.example-vendor.net", "reason": "a digest is computed from it"},
+        ]}).encode())
+        code, out, _ = self.scan("--baseline-file=.baseline.json", "--scan-paths=src/b.php")
+        self.assertEqual(code, 0, out)
+
+    def test_a_scan_path_outside_the_repository_is_an_input_error(self):
+        code, _, err = self.scan("--scan-paths=..")
+        self.assertEqual(code, check.EXIT_INPUT)
+        self.assertIn("outside the repository", err)
 
 
 class TheScan(unittest.TestCase):
