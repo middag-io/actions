@@ -103,7 +103,7 @@ MANIFESTS = ("composer.json", "package.json")
 BINARY_SUFFIXES = (
     ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".bmp", ".svgz",
     ".woff", ".woff2", ".ttf", ".eot", ".otf",
-    ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".jar",
+    ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".jar", ".phar",
     ".pdf", ".mp4", ".mp3", ".mov", ".wasm", ".so", ".dylib", ".dll",
 )
 
@@ -352,6 +352,11 @@ def scan(
             data = path.read_bytes()
         except OSError as error:
             print(f"warning: {path.relative_to(root).as_posix()}: not read: {error}", file=sys.stderr)
+            continue
+        if b"\x00" in data:
+            # A NUL byte is what a binary has and no source file does (the
+            # same test git uses): an archive under an unlisted suffix is not
+            # read, so its bytes are never taken for hosts.
             continue
         try:
             text = data.decode("utf-8")

@@ -35,7 +35,7 @@ A public IP literal is not in the third class: it addresses a real machine, whic
 - **A host written without a scheme.** `portal.school.example` in prose is not read: a hostname and an ordinary dotted word cannot be told apart without guessing, and the guess costs more false hits than the rule is worth.
 - **A name inside an allowed suffix.** `anything.localhost` passes, because `.localhost` passes. A repository that writes a real name as the first label of a reserved suffix keeps it.
 - **Anything that is not a URL or an e-mail address.** An identifier, a table prefix, a project name or a person's name is not a host and is never read.
-- **Excluded paths.** `.git` and the lock files of a package manager (`package-lock.json`, `composer.lock`, `yarn.lock`, `pnpm-lock.yaml`) at any depth; installed dependencies and build output (`node_modules`, `vendor`, `dist`, `build`, `coverage`) only beside a `composer.json` or `package.json`, so a fixture folder of that name is still read; and whatever the caller adds in `exclude-paths`. A binary file and a symbolic link are skipped too. A text file that is not UTF-8 is read as Latin-1, never skipped.
+- **Excluded paths.** `.git` and the lock files of a package manager (`package-lock.json`, `composer.lock`, `yarn.lock`, `pnpm-lock.yaml`) at any depth; installed dependencies and build output (`node_modules`, `vendor`, `dist`, `build`, `coverage`) only beside a `composer.json` or `package.json`, so a fixture folder of that name is still read; and whatever the caller adds in `exclude-paths`. A binary file (a listed suffix such as `.png` or `.phar`, or any file holding a NUL byte) and a symbolic link are skipped too. A text file that is not UTF-8 is read as Latin-1, never skipped.
 
 ## The baseline file
 
