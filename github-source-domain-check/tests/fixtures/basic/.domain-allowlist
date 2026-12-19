@@ -1,0 +1,4 @@
+# Domains this fixture may name.
+docs.vendor-one.com     # the documentation of a dependency
+*.vendor-two.org        # every subdomain of the other dependency
+198.51.100.9            # an address a guard test needs outside the private ranges

@@ -1,0 +1,99 @@
+# Composite action: fails when the source of a repository names a domain that
+# its allowlist file does not hold. Reads the checkout only; publishes and
+# deletes nothing. See README.md next to this file for the inputs, the file
+# format and what the check does not see.
+name: Source domain check
+description: >-
+  Fails when the host of a URL, or the domain of an e-mail address, in the
+  scanned files of a checkout is outside the allowlist file of the repository.
+  Code, tests, fixtures, documentation and comments are read the same way.
+  Publishes nothing.
+
+inputs:
+  path:
+    description: Directory of the checkout to read, relative to the workspace.
+    required: false
+    default: "."
+  allowlist-file:
+    description: Allowlist file, relative to path. One host or *.suffix a line, each followed by its reason after a `#`.
+    required: true
+  baseline-file:
+    description: Baseline file of the hosts the repository cannot rewrite, relative to path; JSON, each entry with path, literal and reason. Empty for none.
+    required: false
+    default: ""
+  scan-paths:
+    description: Files and directories to read, relative to path, one a line. Default the whole checkout.
+    required: false
+    default: "."
+  exclude-paths:
+    description: Extra files and directories never read, one a line; a name matches at any depth.
+    required: false
+    default: ""
+  allow-reserved:
+    description: Allow the namespaces reserved for documentation and testing, RFC 2606 and RFC 6761 (true or false).
+    required: false
+    default: "true"
+  allow-single-label:
+    description: Allow a host with no dot, which cannot be a registered name (true or false).
+    required: false
+    default: "true"
+  allow-private-ip:
+    description: Allow an IP literal no public host answers on - loopback, private, link-local and the RFC 5737 ranges (true or false).
+    required: false
+    default: "true"
+  dry-run:
+    description: Validate the inputs and print the plan only; no scan (true or false).
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        ALLOWLIST_FILE: ${{ inputs.allowlist-file }}
+        BASELINE_FILE: ${{ inputs.baseline-file }}
+        SCAN_PATHS: ${{ inputs.scan-paths }}
+        EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        ALLOW_RESERVED: ${{ inputs.allow-reserved }}
+        ALLOW_SINGLE_LABEL: ${{ inputs.allow-single-label }}
+        ALLOW_PRIVATE_IP: ${{ inputs.allow-private-ip }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" plan \
+          --path="$CHECK_PATH" \
+          --allowlist-file="$ALLOWLIST_FILE" \
+          --baseline-file="$BASELINE_FILE" \
+          --scan-paths="$SCAN_PATHS" \
+          --exclude-paths="$EXCLUDE_PATHS" \
+          --allow-reserved="$ALLOW_RESERVED" \
+          --allow-single-label="$ALLOW_SINGLE_LABEL" \
+          --allow-private-ip="$ALLOW_PRIVATE_IP" \
+          --dry-run="$DRY_RUN"
+
+    - name: Scan the files
+      id: scan
+      if: ${{ inputs.dry-run != 'true' }}
+      shell: bash
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        ALLOWLIST_FILE: ${{ inputs.allowlist-file }}
+        BASELINE_FILE: ${{ inputs.baseline-file }}
+        SCAN_PATHS: ${{ inputs.scan-paths }}
+        EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        ALLOW_RESERVED: ${{ inputs.allow-reserved }}
+        ALLOW_SINGLE_LABEL: ${{ inputs.allow-single-label }}
+        ALLOW_PRIVATE_IP: ${{ inputs.allow-private-ip }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" run \
+          --path="$CHECK_PATH" \
+          --allowlist-file="$ALLOWLIST_FILE" \
+          --baseline-file="$BASELINE_FILE" \
+          --scan-paths="$SCAN_PATHS" \
+          --exclude-paths="$EXCLUDE_PATHS" \
+          --allow-reserved="$ALLOW_RESERVED" \
+          --allow-single-label="$ALLOW_SINGLE_LABEL" \
+          --allow-private-ip="$ALLOW_PRIVATE_IP" \
+          --summary-file="$GITHUB_STEP_SUMMARY"
