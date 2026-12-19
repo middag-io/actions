@@ -205,6 +205,12 @@ class TheScanReadsWhatItUsedToSkip(unittest.TestCase):
         self.assertEqual(code, check.EXIT_FAILED)
         self.assertIn("tests/fixture.csv:2: portal.example-vendor.net", out)
 
+    def test_a_file_with_a_nul_byte_is_binary_and_not_read(self):
+        self.put("cli/tool.bin", b"\x00\x01 head@portal.example-vendor.net \xff\xfe\n")
+        self.put("cli/tool.phar", b"<?php // head@portal.example-vendor.net\n")
+        code, out, _ = self.scan()
+        self.assertEqual(code, 0, out)
+
     def test_a_fixture_folder_called_vendor_or_dist_is_read(self):
         self.put("tests/fixtures/vendor/a.php", b"<?php // head@portal.example-vendor.net\n")
         self.put("tests/fixtures/dist/b.js", b"// https://lms.example-vendor.net/\n")
