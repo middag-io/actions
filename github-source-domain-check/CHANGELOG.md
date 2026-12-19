@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/middag-io/actions/compare/github-source-domain-check-v1.0.0...github-source-domain-check-v1.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **github-source-domain-check:** skip a binary file the suffix list does not name ([d2ea23c](https://github.com/middag-io/actions/commit/d2ea23c576dc209dd185cf95203c2e0d70507117))
+
 ## 1.0.0 (2026-12-19)
 
 
