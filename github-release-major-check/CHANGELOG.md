@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/middag-io/actions/compare/github-release-major-check-v1.2.0...github-release-major-check-v1.3.0) (2026-12-22)
+
+
+### Features
+
+* **github-release-major-check:** accept a breaking change on 0.x when bump-minor-pre-major is set ([37a402a](https://github.com/middag-io/actions/commit/37a402afe1b5fe5c31802488c5dae08fb37476f3))
+
 ## [1.2.0](https://github.com/middag-io/actions/compare/github-release-major-check-v1.1.0...github-release-major-check-v1.2.0) (2026-11-23)
 
 
