@@ -7,6 +7,7 @@ Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
 
 import argparse
 import io
+import json
 import os
 import sys
 import tempfile
@@ -28,12 +29,16 @@ def commit(sha, message, parents=1):
     return f"{sha}\x00{' '.join(['c' * 40] * parents)}\x00{message}\n\x1e\n"
 
 
-def fake_git(version, commits=(), package="."):
-    """Returns a git stand-in: show gives the manifest, log gives the commits."""
+def fake_git(version, commits=(), package=".", config=None):
+    """Returns a git stand-in: show gives the manifest or the config, log gives the commits."""
     calls = []
 
     def git(*args):
         calls.append(args)
+        if args[0] == "ls-tree":
+            return "" if config is None else f"{args[-1]}\n"
+        if args[0] == "show" and args[1].endswith("release-please-config.json"):
+            return config if isinstance(config, str) else json.dumps(config)
         if args[0] == "show":
             return '{"%s": "%s"}' % (package, version)
         if args[0] == "log":
@@ -46,7 +51,7 @@ def fake_git(version, commits=(), package="."):
 
 def args(**overrides):
     values = {
-        "manifest_file": ".release-please-manifest.json", "package": ".",
+        "manifest_file": ".release-please-manifest.json", "config_file": "release-please-config.json", "package": ".",
         "title": "fix: correct a typo", "base_sha": BASE, "head_sha": HEAD,
         "dry_run": "false", "workspace": ".", "github_output": "",
     }
@@ -54,14 +59,14 @@ def args(**overrides):
     return argparse.Namespace(**values)
 
 
-def run(version, commits=(), package=".", **overrides):
+def run(version, commits=(), package=".", config=None, **overrides):
     """Returns (status, stdout, outputs) of one check."""
     with tempfile.TemporaryDirectory() as tmp:
         output = os.path.join(tmp, "out")
         out = io.StringIO()
         with redirect_stdout(out):
             status = check.check(args(github_output=output, package=package, **overrides),
-                                 git=fake_git(version, commits, package))
+                                 git=fake_git(version, commits, package, config))
         outputs = dict(line.split("=", 1) for line in Path(output).read_text().splitlines())
     return status, out.getvalue(), outputs
 
@@ -206,7 +211,7 @@ class CheckTest(unittest.TestCase):
         status, _, outputs = run("0.9.3", commits=[commit(sha(1), "chore: first stable\n\nRelease-As: 1.0.0")])
         self.assertEqual((status, outputs["release-as-major"]), (0, "1.0.0"))
 
-    def test_breaking_change_on_0x_needs_release_as_too(self):
+    def test_breaking_change_on_0x_without_a_config_needs_release_as_too(self):
         status, out, _ = run("0.9.3", title="feat!: drop a thing")
         self.assertEqual(status, 1)
         self.assertIn('"Release-As: 1.0.0"', out)
@@ -282,11 +287,92 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("\x00", "".join(git.calls[1]))
 
 
+class PreMajorTest(unittest.TestCase):
+    """A breaking change on 0.x, with and without bump-minor-pre-major."""
+
+    ON = {"bump-minor-pre-major": True, "packages": {".": {}}}
+
+    def test_the_marker_passes_with_the_option(self):
+        commits = [commit(sha(1), "feat(api)!: drop a thing"), commit(sha(2), "fix: x\n\nBREAKING CHANGE: y")]
+        status, out, outputs = run("0.9.3", title="feat(api)!: drop a thing", commits=commits, config=self.ON)
+        self.assertEqual((status, outputs["result"], outputs["release-as-major"]), (0, "pass", ""))
+        self.assertIn("raises only the MINOR", out)
+
+    def test_the_marker_fails_without_the_option(self):
+        configs = {
+            "no file": None,
+            "absent": {"packages": {".": {}}},
+            "false": {"bump-minor-pre-major": False, "packages": {".": {}}},
+            "not a boolean": {"bump-minor-pre-major": "true", "packages": {".": {}}},
+            "package turns it off": {"bump-minor-pre-major": True, "packages": {".": {"bump-minor-pre-major": False}}},
+            "package not in the file": {"bump-minor-pre-major": True, "packages": {"packages/x": {}}},
+            "no packages": {"bump-minor-pre-major": True},
+            "strategy that ignores it": {"bump-minor-pre-major": True, "versioning": "always-bump-major", "packages": {".": {}}},
+        }
+        for name, config in configs.items():
+            with self.subTest(config=name):
+                status, out, _ = run("0.9.3", title="feat!: drop a thing", config=config)
+                self.assertEqual(status, 1)
+                self.assertIn('"Release-As: 1.0.0"', out)
+
+    def test_a_package_key_turns_it_on(self):
+        config = {"versioning": "always-bump-patch",
+                  "packages": {"packages/api": {"bump-minor-pre-major": True, "versioning": "prerelease"}}}
+        status, _, _ = run("0.9.3", package="packages/api", title="feat!: x", config=config)
+        self.assertEqual(status, 0)
+
+    def test_the_option_changes_nothing_from_1_0_0_on(self):
+        for version in ("1.0.0", "2.4.1", "1.0.0-rc.1"):
+            with self.subTest(version=version):
+                status, _, _ = run(version, title="feat!: drop a thing", config=self.ON)
+                self.assertEqual(status, 1)
+
+    def test_1_0_0_stays_explicit_with_the_option(self):
+        commits = [commit(sha(1), "feat!: x\n\nRelease-As: 1.0.0")]
+        status, _, outputs = run("0.9.3", commits=commits, config=self.ON)
+        self.assertEqual((status, outputs["release-as-major"]), (0, "1.0.0"))
+
+    def test_the_other_release_as_rules_hold_with_the_option(self):
+        for footer in ("1.1.0", "0.9.3", "next"):
+            with self.subTest(footer=footer):
+                status, _, _ = run("0.9.3", commits=[commit(sha(1), f"feat!: x\n\nRelease-As: {footer}")], config=self.ON)
+                self.assertEqual(status, 1)
+
+    def test_the_config_is_read_at_the_base_commit_and_only_on_0x(self):
+        git = fake_git("0.9.3", config=self.ON)
+        with redirect_stdout(io.StringIO()):
+            check.check(args(), git=git)
+        self.assertIn(("show", f"{BASE}:release-please-config.json"), git.calls)
+        git = fake_git("2.0.0", config="not json")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(check.check(args(), git=git), 0)
+        self.assertEqual([call[0] for call in git.calls], ["show", "log"])
+
+    def test_a_bad_config_is_an_error(self):
+        for text in ("not json", "[]"):
+            with self.subTest(text=text), self.assertRaises(check.CheckError) as raised:
+                run("0.9.3", config=text)
+            self.assertIn("config-file", str(raised.exception))
+
+    def test_a_dry_run_reads_the_config_of_the_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, ".release-please-manifest.json").write_text('{".": "0.9.3"}', encoding="utf-8")
+            for config, expected in ((None, "fail"), (self.ON, "pass")):
+                if config:
+                    Path(tmp, "release-please-config.json").write_text(json.dumps(config), encoding="utf-8")
+                output = os.path.join(tmp, f"out-{expected}")
+                with self.subTest(expected=expected), redirect_stdout(io.StringIO()):
+                    check.check(args(workspace=tmp, dry_run="true", base_sha="", head_sha="",
+                                     title="feat!: x", github_output=output), git=fake_git("9.9.9"))
+                    self.assertIn(f"result={expected}\n", Path(output).read_text())
+
+
 class InputTest(unittest.TestCase):
     def test_rejects_bad_inputs(self):
         cases = {
             "dry-run": {"dry_run": "yes"},
             "manifest-file": {"manifest_file": "../x.json"},
+            "config-file": {"config_file": "../x.json"},
             "package": {"package": "/abs"},
             "title": {"title": " "},
             "base-sha": {"base_sha": "main"},

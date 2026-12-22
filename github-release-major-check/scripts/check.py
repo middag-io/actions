@@ -19,6 +19,13 @@ a merge commit (commits base..head), and fails when:
   the MAJOR to anything but X.0.0 or X.0.0-rc.N (N a number from 1, no
   leading zero), or that is not above the base version.
 
+A breaking change marker also passes without a "Release-As:" footer when the
+base version is 0.x and the release-please configuration of the base commit
+sets "bump-minor-pre-major": true for the package: release-please then raises
+only the MINOR, and "Release-As: 1.0.0" stays the only way to 1.0.0. The
+configuration is read at the base commit, so a pull request cannot turn the
+option on for itself.
+
 A "Release-As:" footer of a MINOR or a PATCH above the base version passes.
 The title carries no footer: release-please reads footers from commits.
 
@@ -66,6 +73,10 @@ RELEASE_AS_RE = re.compile(r"^[ \t]*release[ -]as[ \t]*:[ \t]*(?P<version>\S*)",
 COMMIT_SEPARATOR, COMMIT_SEPARATOR_FORMAT = "\x1e", "%x1e"
 FIELD_SEPARATOR, FIELD_SEPARATOR_FORMAT = "\x00", "%x00"
 SHORT_SHA = 7
+
+# The versioning strategies of release-please under which "bump-minor-pre-major"
+# turns a breaking change on 0.x into a MINOR; the others ignore the option.
+PRE_MAJOR_VERSIONING = ("default", "prerelease")
 
 GUIDANCE = (
     "How to proceed: a MAJOR version is an explicit decision. If this change is meant to start a new MAJOR, "
@@ -151,8 +162,12 @@ def classify_release_as(text, base):
     return "minor-patch", None
 
 
-def evaluate(base, messages):
-    """Returns (findings, major) of (label, message) pairs; major is the explicit MAJOR or None."""
+def evaluate(base, messages, breaking_is_minor=False):
+    """Returns (findings, major) of (label, message) pairs; major is the explicit MAJOR or None.
+
+    breaking_is_minor: a breaking change raises only the MINOR of this package,
+    so its marker needs no Release-As footer.
+    """
     findings, majors = [], []
     for label, message in messages:
         for text in release_as_versions(message):
@@ -164,7 +179,7 @@ def evaluate(base, messages):
     major = majors[0] if majors else None
     if len(set(majors)) > 1:
         findings.append(f"the pull request names more than one MAJOR in Release-As footers ({', '.join(sorted(set(majors)))})")
-    if major is None:
+    if major is None and not breaking_is_minor:
         expected = f"{base[0] + 1}.0.0"
         for label, message in messages:
             if is_breaking(message):
@@ -190,6 +205,32 @@ def manifest_version(text, manifest_file, package):
     if not isinstance(value, str):
         raise CheckError(f"{manifest_file}: the version of {package!r} must be a string")
     return value
+
+
+def breaking_is_minor_pre_major(text, config_file, package):
+    """True when the release-please configuration raises only the MINOR for a breaking change on 0.x.
+
+    A key of the package wins over the same key at the top level, as in
+    release-please, which also takes only the boolean true.
+    """
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise CheckError(f"input config-file: {config_file} is not valid JSON ({error})") from error
+    if not isinstance(config, dict):
+        raise CheckError(f"input config-file: {config_file} must hold a JSON object")
+    packages = config.get("packages")
+    entry = packages.get(package) if isinstance(packages, dict) else None
+    if not isinstance(entry, dict):
+        return False
+
+    def setting(key, default):
+        for source in (entry, config):
+            if source.get(key) is not None:
+                return source[key]
+        return default
+
+    return setting("bump-minor-pre-major", False) is True and setting("versioning", "default") in PRE_MAJOR_VERSIONING
 
 
 def run_git(workspace, *args):
@@ -237,6 +278,8 @@ def load_inputs(args):
     dry_run = parse_bool("dry-run", args.dry_run)
     if not PATH_RE.match(args.manifest_file):
         raise CheckError(f"input manifest-file must be a path relative to the repository root, got {args.manifest_file!r}")
+    if not PATH_RE.match(args.config_file):
+        raise CheckError(f"input config-file must be a path relative to the repository root, got {args.config_file!r}")
     if not PACKAGE_RE.match(args.package):
         raise CheckError(f"input package must be \".\" or a path relative to the repository root, got {args.package!r}")
     if not args.title.strip():
@@ -259,6 +302,19 @@ def read_manifest(args, git, dry_run):
         return handle.read()
 
 
+def read_config(args, git, dry_run):
+    """Returns the release-please configuration text from the same place as the manifest, or None without the file."""
+    if not dry_run:
+        if not git("ls-tree", "--name-only", args.base_sha, "--", args.config_file).strip():
+            return None
+        return git("show", f"{args.base_sha}:{args.config_file}")
+    path = os.path.join(args.workspace, args.config_file)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
 def check(args, git=None):
     """Runs the check; returns the exit status."""
     git = git or (lambda *a: run_git(args.workspace, *a))
@@ -267,12 +323,24 @@ def check(args, git=None):
     base = parse_version(f"version of {args.package!r} in {args.manifest_file}", version_text)
     print(f"version {version_text} of {args.package!r}: a new MAJOR needs \"Release-As: {base[0] + 1}.0.0\" or above")
 
+    breaking_is_minor = False
+    if base[0] == 0:
+        config_text = read_config(args, git, dry_run)
+        breaking_is_minor = config_text is not None and breaking_is_minor_pre_major(
+            config_text, args.config_file, args.package
+        )
+        print(
+            "a breaking change on 0.x raises only the MINOR (bump-minor-pre-major): its marker is accepted"
+            if breaking_is_minor
+            else f"a breaking change on 0.x is refused: {args.config_file} does not set bump-minor-pre-major for the package"
+        )
+
     messages = [("pull request title", args.title)]
     if dry_run:
         print("dry run: the commits base..head are not read; only the title is checked")
     else:
         messages += read_commits(git, args.base_sha, args.head_sha)
-    findings, major = evaluate(base, messages)
+    findings, major = evaluate(base, messages, breaking_is_minor)
     print(f"{len(messages)} message(s) checked, {len(findings)} finding(s)")
 
     write_outputs(args.github_output, {
@@ -292,6 +360,7 @@ def check(args, git=None):
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest-file", default=".release-please-manifest.json")
+    parser.add_argument("--config-file", default="release-please-config.json")
     parser.add_argument("--package", default=".")
     parser.add_argument("--title", default="")
     parser.add_argument("--base-sha", default="")

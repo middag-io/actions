@@ -87,6 +87,24 @@ class GitRepositoryTest(unittest.TestCase):
         status, _, outputs = self.run_check(self.explicit)
         self.assertEqual((status, outputs["result"], outputs["release-as-major"]), (0, "pass", "3.0.0"))
 
+    def test_pre_major_option_counts_only_from_the_base_commit(self):
+        self.git("switch", "-q", "--orphan", "pre-major")
+        self.write(MANIFEST, '{".": "0.9.3"}\n')
+        self.git("add", MANIFEST)
+        self.git("commit", "-q", "-m", "chore: release 0.9.3")
+        before = self.git("rev-parse", "HEAD").strip()
+        self.write("release-please-config.json", '{"bump-minor-pre-major": true, "packages": {".": {}}}\n')
+        self.git("add", "release-please-config.json")
+        self.git("commit", "-q", "-m", "chore: configure the release")
+        configured = self.git("rev-parse", "HEAD").strip()
+        self.git("commit", "-q", "--allow-empty", "-m", "feat!: drop a thing")
+        head = self.git("rev-parse", "HEAD").strip()
+
+        self.assertEqual(self.run_check(head, base=configured)[0], 0)
+        status, out, _ = self.run_check(head, base=before)  # the pull request itself adds the option
+        self.assertEqual(status, 1)
+        self.assertIn('"Release-As: 1.0.0"', out)
+
     def test_unknown_base_sha_is_an_error(self):
         status, out, _ = self.run_check(self.without, base="f" * 40)
         self.assertEqual(status, 1)
