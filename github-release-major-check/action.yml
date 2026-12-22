@@ -9,13 +9,18 @@ description: >-
   a BREAKING CHANGE footer) without a "Release-As: X.0.0" footer above the
   MAJOR of the package version in the release-please manifest of the base
   commit, or a Release-As footer that raises the MAJOR another way or does
-  not move the version forward. Publishes nothing.
+  not move the version forward. A breaking change of a 0.x package passes when
+  the release-please configuration sets bump-minor-pre-major. Publishes nothing.
 
 inputs:
   manifest-file:
     description: Path of the release-please manifest, relative to the repository root, read at the base commit.
     required: false
     default: .release-please-manifest.json
+  config-file:
+    description: Path of the release-please configuration, relative to the repository root, read at the base commit and only for a 0.x version. Without the file, a breaking change on 0.x is refused.
+    required: false
+    default: release-please-config.json
   package:
     description: Key of the package in the manifest ("." for a single package, the package folder in a monorepo).
     required: false
@@ -58,6 +63,7 @@ runs:
       shell: bash
       env:
         MANIFEST_FILE: ${{ inputs.manifest-file }}
+        CONFIG_FILE: ${{ inputs.config-file }}
         PACKAGE: ${{ inputs.package }}
         PR_TITLE: ${{ inputs.title }}
         BASE_SHA: ${{ inputs.base-sha }}
@@ -66,6 +72,7 @@ runs:
       run: |
         python3 -I "$GITHUB_ACTION_PATH/scripts/check.py" \
           --manifest-file="$MANIFEST_FILE" \
+          --config-file="$CONFIG_FILE" \
           --package="$PACKAGE" \
           --title="$PR_TITLE" \
           --base-sha="$BASE_SHA" \

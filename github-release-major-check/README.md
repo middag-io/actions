@@ -1,6 +1,6 @@
 # github-release-major-check
 
-Checks that a pull request asks for a new MAJOR version only explicitly. release-please cuts a MAJOR from a `!` in a Conventional Commits header or from a `BREAKING CHANGE:` footer; with this check, a breaking change marker passes only when the pull request also carries a `Release-As: X.0.0` footer (or `Release-As: X.0.0-rc.N`, a release candidate of it), with `X` above the MAJOR of the package version in the release-please manifest of the base commit. Publishes nothing.
+Checks that a pull request asks for a new MAJOR version only explicitly. release-please cuts a MAJOR from a `!` in a Conventional Commits header or from a `BREAKING CHANGE:` footer; with this check, a breaking change marker passes only when the pull request also carries a `Release-As: X.0.0` footer (or `Release-As: X.0.0-rc.N`, a release candidate of it), with `X` above the MAJOR of the package version in the release-please manifest of the base commit. A `0.x` package that sets `bump-minor-pre-major` is the exception ([below](#a-breaking-change-on-0x)). Publishes nothing.
 
 A composite action, `github-release-major-check/action.yml`: it runs the check in a job of the caller, on a checkout the caller made (with the history of the base and head commits).
 
@@ -20,13 +20,25 @@ A release candidate of a new MAJOR is accepted exactly where `X.0.0` is: `Releas
 5. Reads the Conventional Commits header of the title and of each commit (`!` before `:`) and its `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer. When no commit carries a valid `Release-As: X.0.0` above the base MAJOR, each breaking change marker is a finding. The match is lenient, so that it recognises at least what the release tooling reads as a breaking change: the type in any case, white space around the scope, `!` and `:` (`feat (api) ! : x`), and white space before the colon of a footer (`BREAKING CHANGE : x`).
 6. Every other message passes, a message that is not a Conventional Commit included (`Revert "..."`, for example): this component gates the MAJOR, not the commit format.
 
-The rule applies at every version, `0.x` included: a breaking change on `0.9.3` needs `Release-As: 1.0.0`.
-
 The title carries no footer: release-please reads `Release-As:` from the commits that reach the base branch. Merge the pull request with a merge commit, so that its commits, and the footer, reach the base branch as they are.
 
 Each finding is an error annotation that names the title or the commit, followed by what to do: add a commit with the footer `Release-As: X.0.0` (an empty commit is enough) when the change is meant to start a new MAJOR, or keep the change compatible otherwise. A commit with the wrong type is not rewritten: its change goes to a new pull request with the right type.
 
-In a dry run (`dry-run: true`) the manifest is read from the workspace, only the title is checked, no git history is read, and findings are warnings: the run never fails on them.
+In a dry run (`dry-run: true`) the manifest and the configuration are read from the workspace, only the title is checked, no git history is read, and findings are warnings: the run never fails on them.
+
+### A breaking change on `0.x`
+
+On a `0.x` version, release-please has an option for a breaking change: with `"bump-minor-pre-major": true` it raises only the MINOR (`0.9.3` to `0.10.0`), and without it the change cuts `1.0.0`. The check follows that option:
+
+| `bump-minor-pre-major` of the package | Breaking change on `0.9.3` | `1.0.0` |
+| --- | --- | --- |
+| `true` | passes; the next release is `0.10.0` | only with `Release-As: 1.0.0` |
+| absent or `false` | fails without `Release-As: 1.0.0` | only with `Release-As: 1.0.0` |
+
+- The option is read from `config-file` **at the base commit**, like the manifest: a pull request cannot turn it on for itself.
+- A key of the package wins over the same key at the top level of the file, as in release-please.
+- The option counts only with the `versioning` strategies `default` (also when the key is absent) and `prerelease`, the ones that use it.
+- Without the file, without the package in it, or from `1.0.0` on, nothing changes: the marker needs the footer.
 
 ## What it deletes
 
@@ -37,6 +49,7 @@ Nothing. The component writes no file in the repository and publishes nothing.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `manifest-file` | `.release-please-manifest.json` | release-please manifest, read at the base commit. |
+| `config-file` | `release-please-config.json` | release-please configuration, read at the base commit and only for a `0.x` version. |
 | `package` | `.` | Key of the package in the manifest: `.` for a single package, the package folder in a monorepo. |
 | `title` | none (required) | Title to check. |
 | `base-sha` | empty | Full SHA of the base commit; required unless `dry-run`. |
