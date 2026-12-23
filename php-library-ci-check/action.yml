@@ -45,7 +45,7 @@ inputs:
     required: false
     default: "false"
   jobs:
-    description: Mode gate. One line per required job, as <job>:<result>:<enabled>; result is a needs result and enabled is true or false.
+    description: Mode gate. One line per required job, as <job>:<result>:<enabled>; result is a needs result and enabled is true or false. An optional fourth field, tool-error, says that the check did not finish.
     required: false
     default: ""
   step-outcome:

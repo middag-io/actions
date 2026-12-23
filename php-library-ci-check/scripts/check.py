@@ -18,6 +18,9 @@ changes  Decides whether a pull request changes only documentation files:
 gate  Reads one "<job>:<result>:<enabled>" line per job. A job passes when its
       result is success, or skipped while it is not enabled. A skipped job
       that is enabled, and any failure, cancellation or unknown result, fails.
+      An optional fourth field, tool-error, says that the check of the job did
+      not finish: the result is the same, and the message says that it is not
+      a finding. On a job that is not enabled it gives a warning.
 
 red-fixture  Requires that a check step, run with continue-on-error on a
       fixture that must fail, failed with violations: step-outcome failure
@@ -43,6 +46,7 @@ JOB_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 BRANCH_RE = re.compile(r"^(?![-/])(?!.*\.\.)(?!.*//)[A-Za-z0-9._/+@-]+(?<![./])$")
 PATTERN_RE = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9._/*?+@-]+$")
 RESULTS = ("success", "failure", "cancelled", "skipped")
+CAUSES = ("", "tool-error")
 
 
 class CheckError(Exception):
@@ -161,14 +165,16 @@ def parse_jobs(raw):
         if not line:
             continue
         parts = line.split(":")
-        if len(parts) != 3 or not JOB_RE.match(parts[0]):
-            raise CheckError(f"jobs line {line!r} must be <job>:<result>:<enabled>")
-        name, result, enabled = parts
+        if len(parts) not in (3, 4) or not JOB_RE.match(parts[0]):
+            raise CheckError(f"jobs line {line!r} must be <job>:<result>:<enabled>, with an optional :<cause>")
+        name, result, enabled, cause = (*parts, "")[:4]
         if result not in RESULTS:
             raise CheckError(f"jobs line {line!r}: result must be one of {', '.join(RESULTS)}")
         if enabled not in ("true", "false"):
             raise CheckError(f"jobs line {line!r}: enabled must be true or false")
-        jobs.append((name, result, enabled == "true"))
+        if cause not in CAUSES:
+            raise CheckError(f"jobs line {line!r}: cause must be empty or tool-error")
+        jobs.append((name, result, enabled == "true", cause))
     if not jobs:
         raise CheckError("jobs must list at least one job")
     names = [job[0] for job in jobs]
@@ -180,15 +186,22 @@ def parse_jobs(raw):
 def gate(raw):
     """Returns (ok, report lines) for the jobs input."""
     ok, report = True, []
-    for name, result, enabled in parse_jobs(raw):
+    for name, result, enabled, cause in parse_jobs(raw):
         if result == "success":
             report.append(f"{name}: success")
+        elif result == "skipped" and not enabled and cause:
+            annotate("warning", f"job {name} did not finish its check: a tool error, not a finding. It is not required here")
+            report.append(f"{name}: tool error (not required)")
         elif result == "skipped" and not enabled:
             report.append(f"{name}: skipped (disabled)")
         elif result == "skipped":
             ok = False
             annotate("error", f"job {name} was skipped although it is enabled")
             report.append(f"{name}: skipped although enabled")
+        elif result == "failure" and cause:
+            ok = False
+            annotate("error", f"job {name} did not finish its check: a tool error, not a finding. Read its log, then run it again")
+            report.append(f"{name}: tool error")
         else:
             ok = False
             annotate("error", f"job {name} did not succeed: {result}")
