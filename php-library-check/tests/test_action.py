@@ -254,7 +254,7 @@ class ActionWiringTest(unittest.TestCase):
     def test_bc_outputs_come_from_the_bc_step(self):
         with open(ACTION, encoding="utf-8") as handle:
             text = handle.read()
-        for output in ("bc-report", "bc-baseline", "bc-mode", "bc-breaks"):
+        for output in ("bc-report", "bc-baseline", "bc-mode", "bc-breaks", "bc-result"):
             with self.subTest(output=output):
                 self.assertIn(f"value: ${{{{ steps.bc.outputs.{output} }}}}", text)
 

@@ -41,7 +41,10 @@ and block when it is a stable release.
 A failure of the tool itself (the install, a baseline that cannot be read,
 roave exiting with another status than "no break" or "breaks found") fails
 the job in both modes: report mode hides breaks from the exit code, never an
-error.
+error. It says nothing about the library, so it is told apart from a break by
+the bc-result output (pass, break or error), by its own annotation and in the
+report. A caller reads an empty bc-result of a failed job as error: the job
+stopped before this script could write it.
 
 Standard library only. Run as ``python3 -I``.
 """
@@ -643,24 +646,28 @@ def command_run(args: argparse.Namespace) -> int:
             raise BcError(f"{ROAVE_PACKAGE} failed with exit code {status}")
     except BcError as error:
         message = f"The BC check could not run: {error}"
-        report_path.write_text(f"## Backward-compatibility check (@api)\n\n{message}\n", encoding="utf-8")
+        report_path.write_text(
+            f"## Backward-compatibility check (@api)\n\nResult: tool error, not a break. {message}\n", encoding="utf-8"
+        )
         append_summary(args.summary_file, report_path.read_text(encoding="utf-8"))
         # bc-mode was written above when it resolved; "unknown" marks a failure
         # before that, and a gate reads anything but "report" as required.
-        values = {"bc-report": str(report_path)}
+        values = {"bc-report": str(report_path), "bc-result": "error"}
         if resolved_mode == "unknown":
             values["bc-mode"] = "unknown"
         write_outputs(args.github_output, values)
-        print(f"::error::{escape_data(message)}", flush=True)
+        print(f"::error title=BC check: tool error, not a break::{escape_data(message)}", flush=True)
         return 1
     filtered = filter_roave_output(output, api)
     report = render_report(baseline, mode, filtered)
     report_path.write_text(report, encoding="utf-8")
     append_summary(args.summary_file, report)
-    write_outputs(args.github_output, {"bc-report": str(report_path), "bc-breaks": str(filtered.kept)})
+    write_outputs(args.github_output, {
+        "bc-report": str(report_path), "bc-breaks": str(filtered.kept), "bc-result": "break" if filtered.kept else "pass",
+    })
     print_untrusted(report)
     if filtered.kept and mode == "block":
-        print(f"::error::{filtered.kept} @api break(s) against {baseline}", flush=True)
+        print(f"::error title=BC check: break::{filtered.kept} @api break(s) against {baseline}", flush=True)
         return 1
     if filtered.kept:
         print(f"::warning::{filtered.kept} @api break(s) against {baseline} (report mode: the job does not fail)", flush=True)

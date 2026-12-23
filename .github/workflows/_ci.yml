@@ -506,8 +506,10 @@ jobs:
   # repository is built in the workspace (a stable tag v1.0.0 with the
   # baseline tree, an @api removal at HEAD). The check must fail in block
   # mode, and php-library-ci-check in gate mode must turn that failure into a
-  # red required check, as the workflow does. continue-on-error is on the
-  # check and on the gate, which are both meant to fail.
+  # red required check, as the workflow does. The check then runs against a
+  # baseline that does not exist: that is a tool error, and the gate must fail
+  # on it too. continue-on-error is on the checks and on the gates, which are
+  # all meant to fail.
   # zizmor self-repository: see the jobs above.
   dry-run-php-library-check-red-bc:
     name: dry-run-php-library-check-red-bc
@@ -521,7 +523,11 @@ jobs:
       outcome: ${{ steps.bc.outcome }}
       mode: ${{ steps.bc.outputs.bc-mode }}
       breaks: ${{ steps.bc.outputs.bc-breaks }}
+      result: ${{ steps.bc.outputs.bc-result }}
       gate-outcome: ${{ steps.gate.outcome }}
+      error-outcome: ${{ steps.bc-error.outcome }}
+      error-result: ${{ steps.bc-error.outputs.bc-result }}
+      error-gate-outcome: ${{ steps.gate-error.outcome }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -550,6 +556,27 @@ jobs:
         with:
           mode: gate
           jobs: bc-report:${{ steps.bc.outcome }}:${{ steps.bc.outputs.bc-mode != 'report' }}
+
+      - name: Run the BC check against a baseline that does not exist
+        id: bc-error
+        continue-on-error: true
+        uses: ./php-library-check # zizmor: ignore[self-repository]
+        with:
+          path: .bc-red-fixture
+          php-version: "8.3"
+          static-checks: "false"
+          test-script: ""
+          bc-check: "true"
+          bc-baseline: v9.9.9
+          bc-mode: block
+
+      - name: Require that the gate fails on the tool error
+        id: gate-error
+        continue-on-error: true
+        uses: ./php-library-ci-check # zizmor: ignore[self-repository]
+        with:
+          mode: gate
+          jobs: bc-report:${{ steps.bc-error.outcome }}:true:${{ steps.bc-error.outputs.bc-result == 'error' && 'tool-error' || '' }}
 
   # Red fixture of the purity-red-fixture job of php-library-ci, run for real:
   # the purity check on a fixture that requires and imports an unlisted
@@ -834,8 +861,21 @@ jobs:
           MODE: ${{ needs.dry-run-php-library-check-red-bc.outputs.mode }}
           BREAKS: ${{ needs.dry-run-php-library-check-red-bc.outputs.breaks }}
           GATE_OUTCOME: ${{ needs.dry-run-php-library-check-red-bc.outputs.gate-outcome }}
+          RESULT: ${{ needs.dry-run-php-library-check-red-bc.outputs.result }}
+          ERROR_OUTCOME: ${{ needs.dry-run-php-library-check-red-bc.outputs.error-outcome }}
+          ERROR_RESULT: ${{ needs.dry-run-php-library-check-red-bc.outputs.error-result }}
+          ERROR_GATE_OUTCOME: ${{ needs.dry-run-php-library-check-red-bc.outputs.error-gate-outcome }}
         run: |
-          echo "outcome=$OUTCOME bc-mode=$MODE bc-breaks=$BREAKS gate-outcome=$GATE_OUTCOME"
+          echo "outcome=$OUTCOME bc-mode=$MODE bc-breaks=$BREAKS bc-result=$RESULT gate-outcome=$GATE_OUTCOME"
+          echo "tool error: outcome=$ERROR_OUTCOME bc-result=$ERROR_RESULT gate-outcome=$ERROR_GATE_OUTCOME"
+          if [ "$RESULT" != break ] || [ "$ERROR_RESULT" != error ]; then
+            echo '::error::the BC check must tell a break from a tool error: expected bc-result=break and bc-result=error'
+            exit 1
+          fi
+          if [ "$ERROR_OUTCOME" != failure ] || [ "$ERROR_GATE_OUTCOME" != failure ]; then
+            echo '::error::a tool error must fail the check and the gate'
+            exit 1
+          fi
           if [ "$OUTCOME" != failure ] || [ "$MODE" != block ] || ! [ "$BREAKS" -gt 0 ] 2>/dev/null; then
             echo '::error::the BC fixture must fail: expected outcome=failure, bc-mode=block and at least one @api break'
             exit 1

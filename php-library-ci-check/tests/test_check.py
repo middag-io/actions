@@ -4,12 +4,14 @@ Run: python3 -I -B -m unittest discover -s tests -v (from the component folder).
 """
 
 import importlib.util
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -69,6 +71,32 @@ class GateTest(unittest.TestCase):
                 with self.subTest(result=result, enabled=enabled):
                     ok, _ = check.gate(f"checks:{result}:{enabled}")
                     self.assertFalse(ok)
+
+    def test_a_tool_error_fails_the_gate_and_is_named_apart_from_a_finding(self):
+        with redirect_stdout(io.StringIO()) as out:
+            ok, report = check.gate("bc-report:failure:true:tool-error")
+        self.assertFalse(ok)
+        self.assertEqual(report, ["bc-report: tool error"])
+        self.assertIn("::error::job bc-report did not finish its check: a tool error, not a finding", out.getvalue())
+
+        with redirect_stdout(io.StringIO()) as out:
+            ok, report = check.gate("bc-report:failure:true:")
+        self.assertFalse(ok)
+        self.assertEqual(report, ["bc-report: failure"])
+        self.assertNotIn("tool error", out.getvalue())
+
+    def test_a_tool_error_of_a_job_that_is_not_required_is_never_silent(self):
+        with redirect_stdout(io.StringIO()) as out:
+            ok, report = check.gate("bc-report:skipped:false:tool-error")
+        self.assertTrue(ok)
+        self.assertEqual(report, ["bc-report: tool error (not required)"])
+        self.assertIn("::warning::job bc-report did not finish", out.getvalue())
+
+    def test_a_cause_does_not_change_another_result(self):
+        self.assertFalse(check.gate("bc-report:cancelled:true:tool-error")[0])
+        self.assertFalse(check.gate("bc-report:skipped:true:tool-error")[0])
+        with self.assertRaises(check.CheckError):
+            check.gate("bc-report:failure:true:flaky")
 
     def test_one_bad_job_fails_the_whole_gate(self):
         ok, _ = check.gate("plan:success:true\nchecks:failure:true\npurity:skipped:false")

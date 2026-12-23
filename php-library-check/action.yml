@@ -266,6 +266,12 @@ outputs:
   bc-breaks:
     description: Number of @api breaking changes found; empty without bc-check or in a dry run.
     value: ${{ steps.bc.outputs.bc-breaks }}
+  bc-result:
+    description: >-
+      pass, break or error, the result of the BC check. error means that the
+      tool failed, so the check says nothing about breaks; empty without
+      bc-check, in a dry run, and when the action stopped before the check.
+    value: ${{ steps.bc.outputs.bc-result }}
   mutation-result:
     description: pass, fail, no-diff, no-mutants or error, the result of the mutation check (no-mutants passes, with a warning; the diff changes PHP sources but Infection generated no mutant); empty without mutation or in a dry run.
     value: ${{ steps.mutation.outputs.mutation-result }}
