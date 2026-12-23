@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/middag-io/actions/compare/php-library-check-v1.13.0...php-library-check-v1.14.0) (2026-12-23)
+
+
+### Features
+
+* **php-library-check:** tell a tool error of the BC check from a break ([20fea6e](https://github.com/middag-io/actions/commit/20fea6e2656ee091cc2ed7adcddafc16b8b6713f))
+
 ## [1.13.0](https://github.com/middag-io/actions/compare/php-library-check-v1.12.1...php-library-check-v1.13.0) (2026-12-17)
 
 
