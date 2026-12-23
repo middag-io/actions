@@ -563,7 +563,7 @@ class RunTest(unittest.TestCase):
         self.assertIn("::warning::1 @api break(s)", out)
         self.assertEqual(roave.call_args.args[2], "v2.0.0-rc.6")
         self.assertEqual(read_outputs(work / "output.txt"), {
-            "bc-report": str(work.resolve() / "bc-report.md"), "bc-baseline": "v2.0.0-rc.6", "bc-mode": "report", "bc-breaks": "1",
+            "bc-report": str(work.resolve() / "bc-report.md"), "bc-baseline": "v2.0.0-rc.6", "bc-mode": "report", "bc-breaks": "1", "bc-result": "break",
         })
         self.assertIn("Method Fixture\\Bc\\Greeter#shout() was removed", (work / "summary.md").read_text())
         self.assertEqual((work / "summary.md").read_text(), (work / "bc-report.md").read_text() + "\n")
@@ -571,13 +571,17 @@ class RunTest(unittest.TestCase):
     def test_block_mode_fails_on_a_break(self):
         code, work, out, _ = self.run_with("v2.0.0", 3, API_BREAK_OUTPUT)
         self.assertEqual(code, 1)
-        self.assertIn("::error::1 @api break(s) against v2.0.0", out)
-        self.assertEqual(read_outputs(work / "output.txt")["bc-mode"], "block")
+        self.assertIn("::error title=BC check: break::1 @api break(s) against v2.0.0", out)
+        outputs = read_outputs(work / "output.txt")
+        self.assertEqual(outputs["bc-mode"], "block")
+        self.assertEqual(outputs["bc-result"], "break")
 
     def test_block_mode_passes_without_an_api_break(self):
         code, work, _, _ = self.run_with("v2.0.0", 3, INTERNAL_CHANGE_OUTPUT)
         self.assertEqual(code, 0)
-        self.assertEqual(read_outputs(work / "output.txt")["bc-breaks"], "0")
+        outputs = read_outputs(work / "output.txt")
+        self.assertEqual(outputs["bc-breaks"], "0")
+        self.assertEqual(outputs["bc-result"], "pass")
 
     def test_explicit_mode_overrides_the_baseline(self):
         code, _, _, _ = self.run_with("v2.0.0", 3, API_BREAK_OUTPUT, bc_mode="report")
@@ -588,9 +592,12 @@ class RunTest(unittest.TestCase):
     def test_a_tool_failure_fails_the_job_even_in_report_mode(self):
         code, work, out, _ = self.run_with("v2.0.0-rc.6", 1, "")
         self.assertEqual(code, 1)
-        self.assertIn("::error::The BC check could not run: roave/backward-compatibility-check failed with exit code 1", out)
+        self.assertIn("::error title=BC check: tool error, not a break::The BC check could not run: roave/backward-compatibility-check failed with exit code 1", out)
         self.assertIn("could not run", (work / "summary.md").read_text())
-        self.assertNotIn("bc-breaks", read_outputs(work / "output.txt"))
+        self.assertIn("tool error, not a break", (work / "summary.md").read_text())
+        outputs = read_outputs(work / "output.txt")
+        self.assertNotIn("bc-breaks", outputs)
+        self.assertEqual(outputs["bc-result"], "error")
 
     def test_a_tool_failure_still_publishes_the_mode_it_resolved(self):
         """A caller gates on bc-mode, so a failure after the mode resolved must still say it."""
@@ -608,6 +615,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(code, 1)
         outputs = read_outputs(work / "output.txt")
         self.assertEqual(outputs["bc-mode"], "unknown")
+        self.assertEqual(outputs["bc-result"], "error")
         self.assertNotIn("bc-baseline", outputs)
 
     def test_a_missing_tag_fails_the_job_in_every_mode(self):

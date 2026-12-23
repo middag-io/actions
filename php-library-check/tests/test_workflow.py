@@ -307,14 +307,16 @@ class PhpLibraryCiTest(unittest.TestCase):
 
         The gate fails a job whose result is a failure whatever its enabled
         flag says, so the line must report "skipped" when the job is not
-        required, and only then take its real result.
+        required, and only then take its real result. The last field tells a
+        tool error from a break, so a failed job without a result is an error.
         """
         body = "\n".join(self.jobs["ci-required"])
         line = re.search(r"^            bc-report:(.*)$", body, re.M).group(1)
         required = "inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report'"
         self.assertEqual(
             line,
-            "${{ (" + required + ") && needs.bc-report.result || 'skipped' }}:${{ " + required + " }}",
+            "${{ (" + required + ") && needs.bc-report.result || 'skipped' }}:${{ " + required + " }}"
+            ":${{ needs.bc-report.result == 'failure' && needs.bc-report.outputs.bc-result != 'break' && 'tool-error' || '' }}",
         )
 
     def test_the_coverage_job_measures_once_on_its_own_php_version(self):

@@ -256,6 +256,9 @@ on:
       bc-breaks:
         description: Number of @api breaking changes that bc-report found; empty without bc-check and in a dry run.
         value: ${{ jobs.bc-report.outputs.bc-breaks }}
+      bc-result:
+        description: pass, break or error, the result of bc-report. error means that the check did not finish, so it says nothing about breaks; empty without bc-check and in a dry run.
+        value: ${{ jobs.bc-report.outputs.bc-result }}
       bc-baseline:
         description: The baseline tag that bc-report compared with; empty without bc-check and in a dry run.
         value: ${{ jobs.bc-report.outputs.bc-baseline }}
@@ -670,6 +673,8 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     outputs:
       bc-breaks: ${{ steps.bc.outputs.bc-breaks }}
+      # No result of its own, and not a dry run: the job stopped before the check.
+      bc-result: ${{ steps.bc.outputs.bc-result || (steps.bc.outcome != 'success' && 'error' || '') }}
       bc-baseline: ${{ steps.bc.outputs.bc-baseline }}
       bc-mode: ${{ steps.bc.outputs.bc-mode }}
     steps:
@@ -731,7 +736,9 @@ jobs:
   # the job stays a report and its failure does not fail the required check,
   # as before. The mode comes from the job's output, which it publishes before
   # roave runs and sets to "unknown" when it failed earlier, so anything but a
-  # resolved "report" keeps the gate closed.
+  # resolved "report" keeps the gate closed. The fourth field says that the
+  # check did not finish, so the gate names a tool error and not a break; in
+  # report mode, where the gate stays open, it gives a warning.
   ci-required:
     name: ci-required
     if: ${{ always() }}
@@ -768,5 +775,5 @@ jobs:
             mutation:${{ needs.mutation.result }}:${{ inputs.mutation && needs.changes.outputs.docs-only != 'true' }}
             taint:${{ needs.taint.result }}:${{ inputs.taint && needs.changes.outputs.docs-only != 'true' }}
             coverage:${{ needs.coverage.result }}:${{ inputs.coverage && needs.changes.outputs.docs-only != 'true' }}
-            bc-report:${{ (inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report') && needs.bc-report.result || 'skipped' }}:${{ inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report' }}
+            bc-report:${{ (inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report') && needs.bc-report.result || 'skipped' }}:${{ inputs.bc-check && needs.bc-report.outputs.bc-mode != 'report' }}:${{ needs.bc-report.result == 'failure' && needs.bc-report.outputs.bc-result != 'break' && 'tool-error' || '' }}
             release-tag-pending:${{ needs.release-tag-pending.result }}:${{ inputs.release-tag-guard && github.event_name == 'pull_request' }}
