@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/middag-io/actions/compare/php-library-ci-check-v1.1.0...php-library-ci-check-v1.2.0) (2026-12-23)
+
+
+### Features
+
+* **php-library-ci-check:** name a tool error apart from a finding in the gate ([07fa1d5](https://github.com/middag-io/actions/commit/07fa1d5e9f092332c21273d552925ed87e773f26))
+
 ## [1.1.0](https://github.com/middag-io/actions/compare/php-library-ci-check-v1.0.0...php-library-ci-check-v1.1.0) (2026-12-06)
 
 
